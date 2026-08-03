@@ -17,6 +17,13 @@ cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 ```
 
+### Current search defaults
+
+- includes pickup and shippable listings by default
+- uses a bounded 30-second HTTP timeout
+- stores syncs atomically: `search_runs`, `items`, and `observations` commit together or roll back together
+- `sync` reports **new items inserted** plus **observations recorded**
+
 ## Live note from initial smoke test
 
 The buyer API responded successfully to live `thinkpad` searches during bootstrap, but it returned 40 rows even when the CLI requested a smaller page size. Treat `page_size` as advisory until the API contract is mapped more deeply.

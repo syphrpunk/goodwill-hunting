@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const SEARCH_URL: &str = "https://buyerapi.shopgoodwill.com/api/Search/ItemListing";
 
@@ -62,7 +63,7 @@ impl SearchQuery {
             high_price: "999999".to_string(),
             search_buy_now_only: String::new(),
             search_pickup_only: "false".to_string(),
-            search_no_pickup_only: "true".to_string(),
+            search_no_pickup_only: "false".to_string(),
             search_one_cent_shipping_only: "false".to_string(),
             search_descriptions: "false".to_string(),
             search_closed_auctions: "false".to_string(),
@@ -232,14 +233,15 @@ impl Store {
     }
 
     pub fn sync_search_items(
-        &self,
+        &mut self,
         search_text: &str,
         page: u32,
         page_size: u32,
         observed_at: DateTime<Utc>,
         items: &[SearchItem],
     ) -> anyhow::Result<SyncSummary> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO search_runs (search_text, page, page_size, result_count, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 search_text,
@@ -250,12 +252,17 @@ impl Store {
                 observed_at.to_rfc3339(),
             ],
         )?;
-        let run_id = self.conn.last_insert_rowid();
+        let run_id = tx.last_insert_rowid();
 
         let mut inserted_items = 0usize;
         for item in items {
+            let already_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE item_id = ?1)",
+                params![item.item_id],
+                |row| row.get(0),
+            )?;
             let record = ItemRecord::from_search_item(item, observed_at)?;
-            self.conn.execute(
+            tx.execute(
                 r#"
                 INSERT INTO items (
                     item_id, title, seller_id, category_name, current_price, minimum_bid,
@@ -294,9 +301,11 @@ impl Store {
                     record.updated_at.to_rfc3339(),
                 ],
             )?;
-            inserted_items += 1;
+            if !already_exists {
+                inserted_items += 1;
+            }
 
-            self.conn.execute(
+            tx.execute(
                 r#"
                 INSERT INTO observations (
                     search_text, item_id, observed_at, current_price, num_bids, end_time, raw_json
@@ -313,6 +322,8 @@ impl Store {
                 ],
             )?;
         }
+
+        tx.commit()?;
 
         Ok(SyncSummary {
             inserted_items,
@@ -377,6 +388,7 @@ pub struct ApiClient {
 impl ApiClient {
     pub fn new() -> anyhow::Result<Self> {
         let http = Client::builder()
+            .timeout(Duration::from_secs(30))
             .user_agent("sgw/0.1 (+https://github.com/syphrpunk/slop-god-willing)")
             .build()?;
         Ok(Self {
@@ -428,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn search_query_matches_known_buyer_api_defaults() {
+    fn search_query_matches_documented_general_search_defaults() {
         let query = SearchQuery::for_term("thinkpad", 2, 40);
 
         assert_eq!(query.search_text, "thinkpad");
@@ -437,7 +449,7 @@ mod tests {
         assert_eq!(query.sort_column, "1");
         assert_eq!(query.sort_descending, "false");
         assert_eq!(query.search_pickup_only, "false");
-        assert_eq!(query.search_no_pickup_only, "true");
+        assert_eq!(query.search_no_pickup_only, "false");
         assert_eq!(query.search_closed_auctions, "false");
     }
 
@@ -457,7 +469,7 @@ mod tests {
     #[test]
     fn sqlite_sync_persists_items_observations_and_run() {
         let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
-        let store = Store::open(":memory:").unwrap();
+        let mut store = Store::open(":memory:").unwrap();
         let items = vec![sample_item()];
 
         let summary = store
@@ -470,5 +482,72 @@ mod tests {
         assert!(summary.run_id > 0);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].item_id, 271987397);
+    }
+
+    #[test]
+    fn repeated_sync_counts_new_inserts_accurately() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+        let items = vec![sample_item()];
+
+        let first = store
+            .sync_search_items("thinkpad", 1, 40, observed_at, &items)
+            .unwrap();
+        let second = store
+            .sync_search_items("thinkpad", 1, 40, observed_at, &items)
+            .unwrap();
+
+        let observation_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM observations", [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(first.inserted_items, 1);
+        assert_eq!(second.inserted_items, 0);
+        assert_eq!(second.recorded_observations, 1);
+        assert_eq!(observation_count, 2);
+    }
+
+    #[test]
+    fn sync_is_atomic_when_observation_insert_fails() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+        let items = vec![sample_item()];
+
+        store
+            .conn
+            .execute_batch(
+                r#"
+            CREATE TRIGGER fail_observation_insert
+            BEFORE INSERT ON observations
+            WHEN NEW.item_id = 271987397
+            BEGIN
+                SELECT RAISE(ABORT, 'boom');
+            END;
+            "#,
+            )
+            .unwrap();
+
+        let err = store
+            .sync_search_items("thinkpad", 1, 40, observed_at, &items)
+            .unwrap_err();
+        assert!(err.to_string().contains("boom"));
+
+        let item_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        let observation_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM observations", [], |row| row.get(0))
+            .unwrap();
+        let run_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM search_runs", [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(item_count, 0);
+        assert_eq!(observation_count, 0);
+        assert_eq!(run_count, 0);
     }
 }

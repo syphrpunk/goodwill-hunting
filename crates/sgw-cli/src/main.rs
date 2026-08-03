@@ -13,6 +13,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Fetch one page of live public search results and print them.
+    ///
+    /// Current default behavior includes both pickup and shippable listings.
     Search {
         #[arg(long)]
         query: String,
@@ -22,6 +24,9 @@ enum Command {
         page_size: u32,
     },
     /// Fetch one page of live public search results and persist them to SQLite.
+    ///
+    /// Sync writes `search_runs`, `items`, and `observations` atomically, and reports
+    /// new item inserts separately from recorded observations.
     Sync {
         #[arg(long)]
         query: String,
@@ -60,13 +65,13 @@ fn main() -> anyhow::Result<()> {
             db,
         } => {
             let api = ApiClient::new()?;
-            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let request = SearchQuery::for_term(&query, page, page_size);
             let items = api.search(&request).context("search request failed")?;
             let observed_at = Utc::now();
             let summary = store.sync_search_items(&query, page, page_size, observed_at, &items)?;
             println!(
-                "synced {} items and {} observations into {} (run {})",
+                "synced {} new items and {} observations into {} (run {})",
                 summary.inserted_items, summary.recorded_observations, db, summary.run_id
             );
         }
