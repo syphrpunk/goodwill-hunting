@@ -1,4 +1,4 @@
-# slop-god-willing architecture
+# goodwill-hunting architecture
 
 ## Repository goal
 
@@ -19,10 +19,10 @@ A private, lawful personal ShopGoodwill workbench with:
 ## Tomorrow-ready vertical slice
 
 - input: search text + paging controls, including `--closed-days-back` for recent sold comps
-- network: bounded POSTs to `Search/ItemListing` with a 30-second timeout
-- normalize: canonical item model plus fetch timestamp
-- persist: SQLite `items`, `observations`, `search_runs` in one atomic transaction per sync
-- output: CLI table/JSON listing and local DB file
+- network: bounded POSTs to `Search/ItemListing` and GETs to `GetItemDetailModelByItemId`, both with a 30-second timeout
+- normalize: canonical item model, detail model, plus fetch timestamp
+- persist: SQLite `items`, `observations`, `search_runs`, immutable `item_detail_snapshots`, and normalized `bid_history_entries`
+- output: CLI table/JSON listing plus local DB file, including bid-history views and latest-two-snapshot diffs
 - exploratory comp support: optional closed-auction search mode via the same endpoint
 
 ## Data model
@@ -67,6 +67,40 @@ One row per collector run.
 - `result_count` INTEGER NOT NULL
 - `started_at` TEXT NOT NULL
 - `completed_at` TEXT NOT NULL
+
+### `item_detail_snapshots`
+Immutable item-detail fetches keyed by item/time for richer comps and auction forensics.
+
+- `id` INTEGER PRIMARY KEY
+- `item_id` INTEGER NOT NULL
+- `fetched_at` TEXT NOT NULL
+- `title` TEXT NOT NULL
+- `description` TEXT NULL
+- `current_price` REAL NULL
+- `minimum_bid` REAL NULL
+- `buy_now_price` REAL NULL
+- `number_of_bids` INTEGER NULL
+- `default_shipping_price` REAL NULL
+- `seller_company_name` TEXT NULL
+- `end_time` TEXT NULL
+- `image_url_string` TEXT NULL
+- `raw_json` TEXT NOT NULL
+
+### `bid_history_entries`
+Normalized bid-history rows attached to a specific detail snapshot.
+
+- `id` INTEGER PRIMARY KEY
+- `snapshot_id` INTEGER NOT NULL
+- `item_id` INTEGER NOT NULL
+- `fetched_at` TEXT NOT NULL
+- `auction_closed` INTEGER NULL
+- `amount` REAL NULL
+- `bidder_name` TEXT NULL
+- `bid_time` TEXT NULL
+- `quantity` INTEGER NULL
+- `quantity_won` INTEGER NULL
+- `buy_now` INTEGER NULL
+- `ordinal` INTEGER NOT NULL
 
 ## Hard boundaries
 

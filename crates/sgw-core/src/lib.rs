@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::Duration;
 
 const SEARCH_URL: &str = "https://buyerapi.shopgoodwill.com/api/Search/ItemListing";
@@ -133,6 +134,87 @@ pub struct SearchItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BidHistoryEntry {
+    pub amount: Option<f64>,
+    pub bidder_name: Option<String>,
+    pub time: Option<String>,
+    pub quantity: Option<i64>,
+    pub quantity_won: Option<i64>,
+    pub buy_now: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemDetail {
+    pub item_id: i64,
+    pub title: String,
+    pub description: Option<String>,
+    pub current_price: Option<f64>,
+    pub minimum_bid: Option<f64>,
+    pub buy_now_price: Option<f64>,
+    pub number_of_bids: Option<i64>,
+    pub default_shipping_price: Option<f64>,
+    pub seller_company_name: Option<String>,
+    pub end_time: Option<String>,
+    pub image_url_string: Option<String>,
+    pub bid_summary: Vec<BidHistoryEntry>,
+    pub auction_closed: Option<bool>,
+    pub raw: Value,
+}
+
+impl ItemDetail {
+    pub fn from_value(value: Value) -> anyhow::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WireItemDetail {
+            #[serde(rename = "itemId")]
+            item_id: i64,
+            title: String,
+            description: Option<String>,
+            current_price: Option<f64>,
+            minimum_bid: Option<f64>,
+            buy_now_price: Option<f64>,
+            number_of_bids: Option<i64>,
+            default_shipping_price: Option<f64>,
+            seller_company_name: Option<String>,
+            end_time: Option<String>,
+            image_url_string: Option<String>,
+            bid_history: Option<WireBidHistory>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WireBidHistory {
+            auction_closed: Option<bool>,
+            #[serde(default)]
+            bid_summary: Vec<BidHistoryEntry>,
+        }
+
+        let wire: WireItemDetail = serde_json::from_value(value.clone())?;
+        let bid_history = wire.bid_history;
+        Ok(Self {
+            item_id: wire.item_id,
+            title: wire.title,
+            description: wire.description,
+            current_price: wire.current_price,
+            minimum_bid: wire.minimum_bid,
+            buy_now_price: wire.buy_now_price,
+            number_of_bids: wire.number_of_bids,
+            default_shipping_price: wire.default_shipping_price,
+            seller_company_name: wire.seller_company_name,
+            end_time: wire.end_time,
+            image_url_string: wire.image_url_string,
+            bid_summary: bid_history
+                .as_ref()
+                .map(|bh| bh.bid_summary.clone())
+                .unwrap_or_default(),
+            auction_closed: bid_history.and_then(|bh| bh.auction_closed),
+            raw: value,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemRecord {
     pub item_id: i64,
     pub title: String,
@@ -148,6 +230,37 @@ pub struct ItemRecord {
     pub shipping_price: Option<f64>,
     pub raw_json: String,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemDetailRecord {
+    pub item_id: i64,
+    pub title: String,
+    pub description: Option<String>,
+    pub current_price: Option<f64>,
+    pub minimum_bid: Option<f64>,
+    pub buy_now_price: Option<f64>,
+    pub number_of_bids: Option<i64>,
+    pub default_shipping_price: Option<f64>,
+    pub seller_company_name: Option<String>,
+    pub end_time: Option<String>,
+    pub image_url_string: Option<String>,
+    pub raw_json: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BidHistoryEntryRecord {
+    pub item_id: i64,
+    pub fetched_at: DateTime<Utc>,
+    pub auction_closed: Option<bool>,
+    pub amount: Option<f64>,
+    pub bidder_name: Option<String>,
+    pub bid_time: Option<String>,
+    pub quantity: Option<i64>,
+    pub quantity_won: Option<i64>,
+    pub buy_now: Option<bool>,
+    pub ordinal: usize,
 }
 
 impl ItemRecord {
@@ -168,6 +281,54 @@ impl ItemRecord {
             raw_json: serde_json::to_string(item)?,
             updated_at: observed_at,
         })
+    }
+}
+
+impl ItemDetailRecord {
+    pub fn from_item_detail(
+        detail: &ItemDetail,
+        fetched_at: DateTime<Utc>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            item_id: detail.item_id,
+            title: detail.title.clone(),
+            description: detail.description.clone(),
+            current_price: detail.current_price,
+            minimum_bid: detail.minimum_bid,
+            buy_now_price: detail.buy_now_price,
+            number_of_bids: detail.number_of_bids,
+            default_shipping_price: detail.default_shipping_price,
+            seller_company_name: detail.seller_company_name.clone(),
+            end_time: detail.end_time.clone(),
+            image_url_string: detail.image_url_string.clone(),
+            raw_json: serde_json::to_string(&detail.raw)?,
+            fetched_at,
+        })
+    }
+}
+
+impl BidHistoryEntryRecord {
+    pub fn from_item_detail(
+        detail: &ItemDetail,
+        fetched_at: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<Self>> {
+        Ok(detail
+            .bid_summary
+            .iter()
+            .enumerate()
+            .map(|(ordinal, entry)| Self {
+                item_id: detail.item_id,
+                fetched_at,
+                auction_closed: detail.auction_closed,
+                amount: entry.amount,
+                bidder_name: entry.bidder_name.clone(),
+                bid_time: entry.time.clone(),
+                quantity: entry.quantity,
+                quantity_won: entry.quantity_won,
+                buy_now: entry.buy_now,
+                ordinal,
+            })
+            .collect())
     }
 }
 
@@ -195,6 +356,39 @@ pub struct SyncSummary {
     pub inserted_items: usize,
     pub recorded_observations: usize,
     pub run_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DetailSyncSummary {
+    pub item_id: i64,
+    pub snapshot_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BidHistoryRow {
+    pub snapshot_id: i64,
+    pub item_id: i64,
+    pub fetched_at: DateTime<Utc>,
+    pub auction_closed: Option<bool>,
+    pub amount: Option<f64>,
+    pub bidder_name: Option<String>,
+    pub bid_time: Option<String>,
+    pub quantity: Option<i64>,
+    pub quantity_won: Option<i64>,
+    pub buy_now: Option<bool>,
+    pub ordinal: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BidHistoryDiff {
+    pub item_id: i64,
+    pub latest_snapshot_id: i64,
+    pub previous_snapshot_id: i64,
+    pub latest_bid_count: i64,
+    pub previous_bid_count: i64,
+    pub new_bid_count: i64,
+    pub latest_current_price: Option<f64>,
+    pub previous_current_price: Option<f64>,
 }
 
 pub struct Store {
@@ -245,6 +439,42 @@ impl Store {
                 started_at TEXT NOT NULL,
                 completed_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS item_detail_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER NOT NULL,
+                fetched_at TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT,
+                current_price REAL,
+                minimum_bid REAL,
+                buy_now_price REAL,
+                number_of_bids INTEGER,
+                default_shipping_price REAL,
+                seller_company_name TEXT,
+                end_time TEXT,
+                image_url_string TEXT,
+                raw_json TEXT NOT NULL,
+                FOREIGN KEY (item_id) REFERENCES items(item_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_detail_snapshots_item_id ON item_detail_snapshots(item_id);
+            CREATE TABLE IF NOT EXISTS bid_history_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                snapshot_id INTEGER NOT NULL,
+                item_id INTEGER NOT NULL,
+                fetched_at TEXT NOT NULL,
+                auction_closed INTEGER,
+                amount REAL,
+                bidder_name TEXT,
+                bid_time TEXT,
+                quantity INTEGER,
+                quantity_won INTEGER,
+                buy_now INTEGER,
+                ordinal INTEGER NOT NULL,
+                FOREIGN KEY (snapshot_id) REFERENCES item_detail_snapshots(id),
+                FOREIGN KEY (item_id) REFERENCES items(item_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_bid_history_entries_snapshot_id ON bid_history_entries(snapshot_id);
+            CREATE INDEX IF NOT EXISTS idx_bid_history_entries_item_id ON bid_history_entries(item_id);
             "#,
         )?;
         Ok(Self { conn })
@@ -350,6 +580,106 @@ impl Store {
         })
     }
 
+    pub fn sync_item_detail(
+        &mut self,
+        fetched_at: DateTime<Utc>,
+        detail: &ItemDetail,
+    ) -> anyhow::Result<DetailSyncSummary> {
+        let tx = self.conn.transaction()?;
+        let record = ItemDetailRecord::from_item_detail(detail, fetched_at)?;
+        let bid_entries = BidHistoryEntryRecord::from_item_detail(detail, fetched_at)?;
+
+        tx.execute(
+            r#"
+            INSERT INTO items (
+                item_id, title, seller_id, category_name, current_price, minimum_bid,
+                buy_now_price, num_bids, shipping_price, image_url, listing_type,
+                end_time, raw_json, updated_at
+            ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)
+            ON CONFLICT(item_id) DO UPDATE SET
+                title=excluded.title,
+                current_price=excluded.current_price,
+                minimum_bid=excluded.minimum_bid,
+                buy_now_price=excluded.buy_now_price,
+                num_bids=excluded.num_bids,
+                shipping_price=excluded.shipping_price,
+                image_url=excluded.image_url,
+                end_time=excluded.end_time,
+                raw_json=excluded.raw_json,
+                updated_at=excluded.updated_at
+            "#,
+            params![
+                record.item_id,
+                record.title,
+                record.current_price,
+                record.minimum_bid,
+                record.buy_now_price,
+                record.number_of_bids,
+                record.default_shipping_price,
+                record.image_url_string,
+                record.end_time,
+                record.raw_json,
+                record.fetched_at.to_rfc3339(),
+            ],
+        )?;
+
+        tx.execute(
+            r#"
+            INSERT INTO item_detail_snapshots (
+                item_id, fetched_at, title, description, current_price, minimum_bid,
+                buy_now_price, number_of_bids, default_shipping_price, seller_company_name,
+                end_time, image_url_string, raw_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "#,
+            params![
+                record.item_id,
+                record.fetched_at.to_rfc3339(),
+                record.title,
+                record.description,
+                record.current_price,
+                record.minimum_bid,
+                record.buy_now_price,
+                record.number_of_bids,
+                record.default_shipping_price,
+                record.seller_company_name,
+                record.end_time,
+                record.image_url_string,
+                record.raw_json,
+            ],
+        )?;
+        let snapshot_id = tx.last_insert_rowid();
+
+        for entry in bid_entries {
+            tx.execute(
+                r#"
+                INSERT INTO bid_history_entries (
+                    snapshot_id, item_id, fetched_at, auction_closed, amount, bidder_name,
+                    bid_time, quantity, quantity_won, buy_now, ordinal
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "#,
+                params![
+                    snapshot_id,
+                    entry.item_id,
+                    entry.fetched_at.to_rfc3339(),
+                    entry.auction_closed.map(i64::from),
+                    entry.amount,
+                    entry.bidder_name,
+                    entry.bid_time,
+                    entry.quantity,
+                    entry.quantity_won,
+                    entry.buy_now.map(i64::from),
+                    entry.ordinal as i64,
+                ],
+            )?;
+        }
+        tx.commit()?;
+
+        Ok(DetailSyncSummary {
+            item_id: detail.item_id,
+            snapshot_id,
+        })
+    }
+
     pub fn list_items(&self) -> anyhow::Result<Vec<ItemRecord>> {
         let mut stmt = self.conn.prepare(
             r#"
@@ -396,6 +726,125 @@ impl Store {
         }
         Ok(items)
     }
+
+    pub fn latest_bid_history(
+        &self,
+        item_id: i64,
+        limit: u32,
+    ) -> anyhow::Result<Vec<BidHistoryRow>> {
+        let snapshot_id: i64 = match self.conn.query_row(
+            "SELECT id FROM item_detail_snapshots WHERE item_id = ?1 ORDER BY fetched_at DESC, id DESC LIMIT 1",
+            params![item_id],
+            |row| row.get(0),
+        ) {
+            Ok(id) => id,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT snapshot_id, item_id, fetched_at, auction_closed, amount, bidder_name,
+                   bid_time, quantity, quantity_won, buy_now, ordinal
+            FROM bid_history_entries
+            WHERE snapshot_id = ?1
+            ORDER BY ordinal ASC
+            LIMIT ?2
+            "#,
+        )?;
+
+        let rows = stmt.query_map(params![snapshot_id, i64::from(limit)], |row| {
+            let fetched_at: String = row.get(2)?;
+            let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            Ok(BidHistoryRow {
+                snapshot_id: row.get(0)?,
+                item_id: row.get(1)?,
+                fetched_at,
+                auction_closed: row.get(3)?,
+                amount: row.get(4)?,
+                bidder_name: row.get(5)?,
+                bid_time: row.get(6)?,
+                quantity: row.get(7)?,
+                quantity_won: row.get(8)?,
+                buy_now: row.get(9)?,
+                ordinal: row.get(10)?,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn latest_bid_history_diff(&self, item_id: i64) -> anyhow::Result<Option<BidHistoryDiff>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, number_of_bids, current_price
+            FROM item_detail_snapshots
+            WHERE item_id = ?1
+            ORDER BY fetched_at DESC, id DESC
+            LIMIT 2
+            "#,
+        )?;
+        let mut rows = stmt.query(params![item_id])?;
+
+        let latest = match rows.next()? {
+            Some(row) => (
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+            ),
+            None => return Ok(None),
+        };
+        let previous = match rows.next()? {
+            Some(row) => (
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+            ),
+            None => return Ok(None),
+        };
+
+        let latest_count = latest.1.unwrap_or_else(|| {
+            self.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM bid_history_entries WHERE snapshot_id = ?1",
+                    params![latest.0],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0)
+        });
+        let previous_count = previous.1.unwrap_or_else(|| {
+            self.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM bid_history_entries WHERE snapshot_id = ?1",
+                    params![previous.0],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0)
+        });
+
+        Ok(Some(BidHistoryDiff {
+            item_id,
+            latest_snapshot_id: latest.0,
+            previous_snapshot_id: previous.0,
+            latest_bid_count: latest_count,
+            previous_bid_count: previous_count,
+            new_bid_count: latest_count.saturating_sub(previous_count),
+            latest_current_price: latest.2,
+            previous_current_price: previous.2,
+        }))
+    }
 }
 
 pub struct ApiClient {
@@ -407,7 +856,7 @@ impl ApiClient {
     pub fn new() -> anyhow::Result<Self> {
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("sgw/0.1 (+https://github.com/syphrpunk/slop-god-willing)")
+            .user_agent("sgw/0.1 (+https://github.com/syphrpunk/goodwill-hunting)")
             .build()?;
         Ok(Self {
             http,
@@ -424,6 +873,19 @@ impl ApiClient {
             .error_for_status()?;
         let envelope: SearchResponseEnvelope = response.json()?;
         Ok(envelope.search_results.items)
+    }
+
+    pub fn item_detail(&self, item_id: i64) -> anyhow::Result<ItemDetail> {
+        let value: Value = self
+            .http
+            .get(format!(
+                "{}{}/{}",
+                self.base_url, "/api/ItemDetail/GetItemDetailModelByItemId", item_id
+            ))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ItemDetail::from_value(value)
     }
 }
 
@@ -455,6 +917,71 @@ mod tests {
             listing_type: Some(1),
             shipping_price: Some(14.95),
         }
+    }
+
+    fn sample_detail() -> ItemDetail {
+        ItemDetail {
+            item_id: 271987397,
+            title: "Lenovo ThinkPad T14 Gen 2".to_string(),
+            description: Some("Business laptop with TrackPoint".to_string()),
+            current_price: Some(100.0),
+            minimum_bid: Some(101.0),
+            buy_now_price: Some(0.0),
+            number_of_bids: Some(12),
+            default_shipping_price: Some(14.95),
+            seller_company_name: Some("Seattle Goodwill".to_string()),
+            end_time: Some("2026-08-05T12:34:56Z".to_string()),
+            image_url_string: Some("https://example.test/detail.jpg".to_string()),
+            bid_summary: vec![
+                BidHistoryEntry {
+                    amount: Some(100.0),
+                    bidder_name: Some("a****4".to_string()),
+                    time: Some("2026-08-05T12:30:00.000".to_string()),
+                    quantity: Some(1),
+                    quantity_won: Some(1),
+                    buy_now: Some(false),
+                },
+                BidHistoryEntry {
+                    amount: Some(99.0),
+                    bidder_name: Some("b****7".to_string()),
+                    time: Some("2026-08-05T12:00:00.000".to_string()),
+                    quantity: Some(1),
+                    quantity_won: Some(0),
+                    buy_now: Some(false),
+                },
+            ],
+            auction_closed: Some(true),
+            raw: serde_json::json!({
+                "itemId": 271987397,
+                "title": "Lenovo ThinkPad T14 Gen 2",
+                "description": "Business laptop with TrackPoint",
+                "bidHistory": {
+                    "auctionClosed": true,
+                    "bidSummary": [
+                        {"amount": 100.0, "bidderName": "a****4", "time": "2026-08-05T12:30:00.000", "quantity": 1, "quantityWon": 1, "buyNow": false},
+                        {"amount": 99.0, "bidderName": "b****7", "time": "2026-08-05T12:00:00.000", "quantity": 1, "quantityWon": 0, "buyNow": false}
+                    ]
+                }
+            }),
+        }
+    }
+
+    fn sample_detail_with_new_leading_bid() -> ItemDetail {
+        let mut detail = sample_detail();
+        detail.current_price = Some(105.0);
+        detail.number_of_bids = Some(13);
+        detail.bid_summary.insert(
+            0,
+            BidHistoryEntry {
+                amount: Some(105.0),
+                bidder_name: Some("z****1".to_string()),
+                time: Some("2026-08-05T12:35:00.000".to_string()),
+                quantity: Some(1),
+                quantity_won: Some(1),
+                buy_now: Some(false),
+            },
+        );
+        detail
     }
 
     #[test]
@@ -536,6 +1063,111 @@ mod tests {
         assert_eq!(second.inserted_items, 0);
         assert_eq!(second.recorded_observations, 1);
         assert_eq!(observation_count, 2);
+    }
+
+    #[test]
+    fn detail_record_preserves_detail_fields_and_raw_json() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 10, 11, 12).unwrap();
+        let record = ItemDetailRecord::from_item_detail(&sample_detail(), observed_at).unwrap();
+
+        assert_eq!(record.item_id, 271987397);
+        assert_eq!(record.title, "Lenovo ThinkPad T14 Gen 2");
+        assert_eq!(
+            record.description.as_deref(),
+            Some("Business laptop with TrackPoint")
+        );
+        assert_eq!(record.number_of_bids, Some(12));
+        assert!(record.raw_json.contains("TrackPoint"));
+        assert_eq!(record.fetched_at, observed_at);
+    }
+
+    #[test]
+    fn bid_history_entries_preserve_summary_fields() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 10, 11, 12).unwrap();
+        let detail = sample_detail();
+        let entries = BidHistoryEntryRecord::from_item_detail(&detail, observed_at).unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].item_id, 271987397);
+        assert_eq!(entries[0].amount, Some(100.0));
+        assert_eq!(entries[0].bidder_name.as_deref(), Some("a****4"));
+        assert_eq!(entries[0].quantity_won, Some(1));
+        assert_eq!(entries[0].auction_closed, Some(true));
+        assert_eq!(entries[0].fetched_at, observed_at);
+    }
+
+    #[test]
+    fn sqlite_detail_sync_persists_snapshot_and_updates_item() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 10, 11, 12).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+
+        let summary = store
+            .sync_item_detail(observed_at, &sample_detail())
+            .unwrap();
+
+        let detail_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM item_detail_snapshots", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let bid_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM bid_history_entries", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let item = store.list_items().unwrap();
+
+        assert_eq!(summary.item_id, 271987397);
+        assert_eq!(summary.snapshot_id, 1);
+        assert_eq!(detail_count, 1);
+        assert_eq!(bid_count, 2);
+        assert_eq!(item.len(), 1);
+        assert_eq!(item[0].title, "Lenovo ThinkPad T14 Gen 2");
+    }
+
+    #[test]
+    fn latest_bid_history_returns_newest_snapshot_entries() {
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 11, 12).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 12, 12).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+
+        store.sync_item_detail(t1, &sample_detail()).unwrap();
+        store
+            .sync_item_detail(t2, &sample_detail_with_new_leading_bid())
+            .unwrap();
+
+        let rows = store.latest_bid_history(271987397, 3).unwrap();
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].snapshot_id, 2);
+        assert_eq!(rows[0].amount, Some(105.0));
+        assert_eq!(rows[0].bidder_name.as_deref(), Some("z****1"));
+        assert_eq!(rows[1].snapshot_id, 2);
+    }
+
+    #[test]
+    fn latest_bid_history_diff_reports_delta_between_snapshots() {
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 11, 12).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 12, 12).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+
+        store.sync_item_detail(t1, &sample_detail()).unwrap();
+        store
+            .sync_item_detail(t2, &sample_detail_with_new_leading_bid())
+            .unwrap();
+
+        let diff = store.latest_bid_history_diff(271987397).unwrap().unwrap();
+
+        assert_eq!(diff.item_id, 271987397);
+        assert_eq!(diff.latest_snapshot_id, 2);
+        assert_eq!(diff.previous_snapshot_id, 1);
+        assert_eq!(diff.latest_bid_count, 13);
+        assert_eq!(diff.previous_bid_count, 12);
+        assert_eq!(diff.new_bid_count, 1);
+        assert_eq!(diff.latest_current_price, Some(105.0));
+        assert_eq!(diff.previous_current_price, Some(100.0));
     }
 
     #[test]

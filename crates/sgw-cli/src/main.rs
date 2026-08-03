@@ -46,6 +46,34 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Fetch one item's live detail payload and print it.
+    Detail {
+        #[arg(long)]
+        item_id: i64,
+    },
+    /// Fetch one item's live detail payload and persist a snapshot to SQLite.
+    DetailSync {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Show normalized bid-history rows from the latest stored detail snapshot for an item.
+    BidHistory {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Compare the latest two stored detail snapshots for an item.
+    BidHistoryDiff {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -108,6 +136,35 @@ fn main() -> anyhow::Result<()> {
                     item.title
                 );
             }
+        }
+        Command::Detail { item_id } => {
+            let api = ApiClient::new()?;
+            let detail = api
+                .item_detail(item_id)
+                .context("item detail request failed")?;
+            println!("{}", serde_json::to_string_pretty(&detail)?);
+        }
+        Command::DetailSync { item_id, db } => {
+            let api = ApiClient::new()?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let detail = api
+                .item_detail(item_id)
+                .context("item detail request failed")?;
+            let summary = store.sync_item_detail(Utc::now(), &detail)?;
+            println!(
+                "synced detail snapshot {} for item {} into {}",
+                summary.snapshot_id, summary.item_id, db
+            );
+        }
+        Command::BidHistory { item_id, limit, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.latest_bid_history(item_id, limit)?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::BidHistoryDiff { item_id, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let diff = store.latest_bid_history_diff(item_id)?;
+            println!("{}", serde_json::to_string_pretty(&diff)?);
         }
     }
 

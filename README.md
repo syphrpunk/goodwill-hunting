@@ -1,12 +1,13 @@
-# slop-god-willing
+# goodwill-hunting
 
 `sgw` is a tomorrow-ready ShopGoodwill extraction-and-storage MVP.
 
 ## MVP scope
 
 - low-rate public listing search against the ShopGoodwill buyer API
-- normalized SQLite storage for items and immutable observations
-- scriptable CLI for `search`, `sync`, and `list`
+- live item-detail retrieval plus persisted detail snapshots
+- normalized SQLite storage for items, immutable observations, and bid-history snapshots
+- scriptable CLI for `search`, `sync`, `detail`, `detail-sync`, `list`, `bid-history`, and `bid-history-diff`
 - explicit future boundary for TUI, MCP, web, and authenticated favorites
 
 ## Current commands
@@ -16,6 +17,10 @@ cargo run -p sgw-cli --bin sgw -- search --query thinkpad
 cargo run -p sgw-cli --bin sgw -- search --query thinkpad --closed-days-back 7
 cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --closed-days-back 7 --db ./sgw-comps.db
+cargo run -p sgw-cli --bin sgw -- detail --item-id 271161878
+cargo run -p sgw-cli --bin sgw -- detail-sync --item-id 271161878 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- bid-history --item-id 271161878 --limit 5 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- bid-history-diff --item-id 271161878 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 ```
 
@@ -24,7 +29,12 @@ cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 - includes pickup and shippable listings by default
 - uses a bounded 30-second HTTP timeout
 - supports closed-auction lookback via `--closed-days-back <N>` for comps-style harvesting
+- supports direct item-detail retrieval via `--item-id <ID>`
 - stores syncs atomically: `search_runs`, `items`, and `observations` commit together or roll back together
+- `detail-sync` appends immutable snapshots to `item_detail_snapshots`
+- `detail-sync` also persists normalized bid rows into `bid_history_entries`
+- `bid-history` returns normalized rows from the latest stored detail snapshot
+- `bid-history-diff` compares the latest two stored detail snapshots for one item
 - `sync` reports **new items inserted** plus **observations recorded**
 
 ## Live note from initial smoke test
