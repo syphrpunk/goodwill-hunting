@@ -18,11 +18,12 @@ A private, lawful personal ShopGoodwill workbench with:
 
 ## Tomorrow-ready vertical slice
 
-- input: search text + paging controls
+- input: search text + paging controls, including `--closed-days-back` for recent sold comps
 - network: bounded POSTs to `Search/ItemListing` with a 30-second timeout
 - normalize: canonical item model plus fetch timestamp
 - persist: SQLite `items`, `observations`, `search_runs` in one atomic transaction per sync
 - output: CLI table/JSON listing and local DB file
+- exploratory comp support: optional closed-auction search mode via the same endpoint
 
 ## Data model
 

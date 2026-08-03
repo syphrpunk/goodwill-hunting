@@ -22,6 +22,8 @@ enum Command {
         page: u32,
         #[arg(long, default_value_t = 40)]
         page_size: u32,
+        #[arg(long, help = "Search closed auctions ending within the last N days")]
+        closed_days_back: Option<u32>,
     },
     /// Fetch one page of live public search results and persist them to SQLite.
     ///
@@ -34,6 +36,8 @@ enum Command {
         page: u32,
         #[arg(long, default_value_t = 40)]
         page_size: u32,
+        #[arg(long, help = "Search closed auctions ending within the last N days")]
+        closed_days_back: Option<u32>,
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
@@ -52,9 +56,16 @@ fn main() -> anyhow::Result<()> {
             query,
             page,
             page_size,
+            closed_days_back,
         } => {
             let api = ApiClient::new()?;
-            let request = SearchQuery::for_term(&query, page, page_size);
+            let request = match closed_days_back {
+                Some(days_back) => {
+                    let ending_date = Utc::now().format("%-m/%-d/%Y").to_string();
+                    SearchQuery::for_closed_term(&query, page, page_size, days_back, &ending_date)
+                }
+                None => SearchQuery::for_term(&query, page, page_size),
+            };
             let items = api.search(&request).context("search request failed")?;
             println!("{}", serde_json::to_string_pretty(&items)?);
         }
@@ -62,11 +73,18 @@ fn main() -> anyhow::Result<()> {
             query,
             page,
             page_size,
+            closed_days_back,
             db,
         } => {
             let api = ApiClient::new()?;
             let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
-            let request = SearchQuery::for_term(&query, page, page_size);
+            let request = match closed_days_back {
+                Some(days_back) => {
+                    let ending_date = Utc::now().format("%-m/%-d/%Y").to_string();
+                    SearchQuery::for_closed_term(&query, page, page_size, days_back, &ending_date)
+                }
+                None => SearchQuery::for_term(&query, page, page_size),
+            };
             let items = api.search(&request).context("search request failed")?;
             let observed_at = Utc::now();
             let summary = store.sync_search_items(&query, page, page_size, observed_at, &items)?;

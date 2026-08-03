@@ -48,6 +48,24 @@ pub struct SearchQuery {
 
 impl SearchQuery {
     pub fn for_term(term: &str, page: u32, page_size: u32) -> Self {
+        Self::base(term, page, page_size)
+    }
+
+    pub fn for_closed_term(
+        term: &str,
+        page: u32,
+        page_size: u32,
+        days_back: u32,
+        ending_date: &str,
+    ) -> Self {
+        let mut query = Self::base(term, page, page_size);
+        query.search_closed_auctions = "true".to_string();
+        query.closed_auction_days_back = days_back.to_string();
+        query.closed_auction_ending_date = ending_date.to_string();
+        query
+    }
+
+    fn base(term: &str, page: u32, page_size: u32) -> Self {
         Self {
             is_size: false,
             is_wedding_catagory: "false".to_string(),
@@ -451,6 +469,18 @@ mod tests {
         assert_eq!(query.search_pickup_only, "false");
         assert_eq!(query.search_no_pickup_only, "false");
         assert_eq!(query.search_closed_auctions, "false");
+    }
+
+    #[test]
+    fn closed_search_query_requests_closed_auctions_with_days_back() {
+        let query = SearchQuery::for_closed_term("thinkpad", 3, 25, 7, "8/3/2026");
+
+        assert_eq!(query.search_text, "thinkpad");
+        assert_eq!(query.page, "3");
+        assert_eq!(query.page_size, "25");
+        assert_eq!(query.search_closed_auctions, "true");
+        assert_eq!(query.closed_auction_days_back, "7");
+        assert_eq!(query.closed_auction_ending_date, "8/3/2026");
     }
 
     #[test]

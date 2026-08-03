@@ -13,7 +13,9 @@
 
 ```bash
 cargo run -p sgw-cli --bin sgw -- search --query thinkpad
+cargo run -p sgw-cli --bin sgw -- search --query thinkpad --closed-days-back 7
 cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --closed-days-back 7 --db ./sgw-comps.db
 cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 ```
 
@@ -21,6 +23,7 @@ cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 
 - includes pickup and shippable listings by default
 - uses a bounded 30-second HTTP timeout
+- supports closed-auction lookback via `--closed-days-back <N>` for comps-style harvesting
 - stores syncs atomically: `search_runs`, `items`, and `observations` commit together or roll back together
 - `sync` reports **new items inserted** plus **observations recorded**
 
