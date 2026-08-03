@@ -1,0 +1,38 @@
+# slop-god-willing
+
+`sgw` is a tomorrow-ready ShopGoodwill extraction-and-storage MVP.
+
+## MVP scope
+
+- low-rate public listing search against the ShopGoodwill buyer API
+- normalized SQLite storage for items and immutable observations
+- scriptable CLI for `search`, `sync`, and `list`
+- explicit future boundary for TUI, MCP, web, and authenticated favorites
+
+## Current commands
+
+```bash
+cargo run -p sgw-cli --bin sgw -- search --query thinkpad
+cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
+```
+
+## Live note from initial smoke test
+
+The buyer API responded successfully to live `thinkpad` searches during bootstrap, but it returned 40 rows even when the CLI requested a smaller page size. Treat `page_size` as advisory until the API contract is mapped more deeply.
+
+## Grounded implementation notes
+
+This MVP is intentionally shaped around source-level observations from the reviewed ecosystem, not README marketing claims:
+
+- multiple current repos independently implement `POST https://buyerapi.shopgoodwill.com/api/Search/ItemListing` with JSON request bodies and `searchResults.items` responses
+- current repos also show authenticated favorites endpoints and Playwright/browser-session persistence patterns, but the first cut stays credential-free
+- ShopGoodwill's public `robots.txt` advertises `Crawl-delay: 120`, so polling remains intentionally low-rate and user-controlled
+- no WAF/proxy bypass, CAPTCHA bypass, or auto-bid behavior is in scope for the initial MVP
+
+## Planned next layers
+
+- `sgw-tui`: OpenTUI views over the same SQLite store
+- `sgw-mcp`: read-only MCP tools for local data and watches
+- `sgw-web`: private local dashboard
+- auth assistant: explicit, opt-in token/session capture and rotation

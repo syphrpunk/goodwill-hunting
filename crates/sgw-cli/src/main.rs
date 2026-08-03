@@ -1,0 +1,92 @@
+use anyhow::Context;
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+use sgw_core::{ApiClient, SearchQuery, Store, default_db_path};
+
+#[derive(Debug, Parser)]
+#[command(name = "sgw", about = "ShopGoodwill extraction and storage MVP")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Fetch one page of live public search results and print them.
+    Search {
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[arg(long, default_value_t = 40)]
+        page_size: u32,
+    },
+    /// Fetch one page of live public search results and persist them to SQLite.
+    Sync {
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[arg(long, default_value_t = 40)]
+        page_size: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// List the latest stored items.
+    List {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Command::Search {
+            query,
+            page,
+            page_size,
+        } => {
+            let api = ApiClient::new()?;
+            let request = SearchQuery::for_term(&query, page, page_size);
+            let items = api.search(&request).context("search request failed")?;
+            println!("{}", serde_json::to_string_pretty(&items)?);
+        }
+        Command::Sync {
+            query,
+            page,
+            page_size,
+            db,
+        } => {
+            let api = ApiClient::new()?;
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let request = SearchQuery::for_term(&query, page, page_size);
+            let items = api.search(&request).context("search request failed")?;
+            let observed_at = Utc::now();
+            let summary = store.sync_search_items(&query, page, page_size, observed_at, &items)?;
+            println!(
+                "synced {} items and {} observations into {} (run {})",
+                summary.inserted_items, summary.recorded_observations, db, summary.run_id
+            );
+        }
+        Command::List { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            for item in store.list_items()? {
+                println!(
+                    "{:<10}  {:>8}  {:>4} bids  {}",
+                    item.item_id,
+                    item.current_price
+                        .map(|v| format!("${v:.2}"))
+                        .unwrap_or_else(|| "-".to_string()),
+                    item.num_bids
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    item.title
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
