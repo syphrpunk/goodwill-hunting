@@ -10,7 +10,7 @@ edition = "2024"
 license = "MIT"
 version = "0.1.0"
 authors = ["dk", "Hermes Agent"]
-repository = "https://github.com/syphrpunk/slop-god-willing"
+repository = "https://github.com/syphrpunk/goodwill-hunting"
 
 [workspace.dependencies]
 anyhow = "1.0.100"

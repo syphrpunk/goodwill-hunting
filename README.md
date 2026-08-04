@@ -10,6 +10,16 @@
 - scriptable CLI for `search`, `sync`, `detail`, `detail-sync`, `list`, `bid-history`, `bid-history-diff`, tracked category profile syncs, tracked profile review/diff commands, manual watchlists, and latest-detail computer spec extraction
 - explicit future boundary for TUI, MCP, web, and authenticated favorites
 
+## Install
+
+```bash
+cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-cli
+# or from a local checkout
+cargo install --path crates/sgw-cli
+```
+
+Once installed, run `sgw --help`.
+
 ## Current commands
 
 ```bash
