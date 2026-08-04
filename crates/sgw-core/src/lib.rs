@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use reqwest::blocking::Client;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -447,6 +448,81 @@ pub struct ProfileDiff {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistEntryRow {
+    pub item_id: i64,
+    pub title: String,
+    pub current_price: Option<f64>,
+    pub num_bids: Option<i64>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputerSpecs {
+    pub cpu_model: Option<String>,
+    pub ram_gb: Option<u32>,
+    pub storage_gb: Option<u32>,
+    pub storage_kind: Option<String>,
+    pub os: Option<String>,
+    pub form_factor: Option<String>,
+}
+
+impl ComputerSpecs {
+    pub fn from_item_detail(detail: &ItemDetail) -> Self {
+        let mut text = detail.title.clone();
+        if let Some(description) = &detail.description {
+            text.push(' ');
+            text.push_str(description);
+        }
+        let cpu_model =
+            Regex::new(r"(?i)(Intel Core i[3579][- ]?[A-Z0-9]+|AMD Ryzen [3579] [A-Z0-9]+)")
+                .ok()
+                .and_then(|re| re.find(&text).map(|m| m.as_str().trim().replace("  ", " ")));
+        let ram_gb = Regex::new(r"(?i)\b(\d{1,3})\s*GB\s*RAM\b")
+            .ok()
+            .and_then(|re| re.captures(&text))
+            .and_then(|caps| caps.get(1))
+            .and_then(|m| m.as_str().parse::<u32>().ok());
+        let (storage_gb, storage_kind) = Regex::new(r"(?i)\b(\d{2,4})\s*GB\s*(SSD|HDD|NVMe)\b")
+            .ok()
+            .and_then(|re| re.captures(&text))
+            .map(|caps| {
+                let size = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok());
+                let kind = caps.get(2).map(|m| m.as_str().to_uppercase());
+                (size, kind)
+            })
+            .unwrap_or((None, None));
+        let os = Regex::new(
+            r"(?i)\b(Windows\s+1[01](?:\s+Pro)?|Windows\s+10\s+Pro|Ubuntu|Chrome OS|macOS)\b",
+        )
+        .ok()
+        .and_then(|re| re.find(&text).map(|m| m.as_str().trim().replace("  ", " ")));
+        let form_factor =
+            Regex::new(r"(?i)\b(Micro Desktop|Mini PC|Desktop|Laptop|Notebook|Tower|SFF)\b")
+                .ok()
+                .and_then(|re| {
+                    re.find(&text).map(|m| {
+                        let matched = m.as_str();
+                        if matched.eq_ignore_ascii_case("sff") {
+                            "SFF".to_string()
+                        } else {
+                            matched.to_string()
+                        }
+                    })
+                });
+        Self {
+            cpu_model,
+            ram_gb,
+            storage_gb,
+            storage_kind,
+            os,
+            form_factor,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BidHistoryRow {
     pub snapshot_id: i64,
     pub item_id: i64,
@@ -541,6 +617,13 @@ impl Store {
                 started_at TEXT NOT NULL,
                 completed_at TEXT NOT NULL,
                 FOREIGN KEY (profile_id) REFERENCES tracked_search_profiles(id)
+            );
+            CREATE TABLE IF NOT EXISTS watchlist_entries (
+                item_id INTEGER PRIMARY KEY,
+                notes TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (item_id) REFERENCES items(item_id)
             );
             CREATE TABLE IF NOT EXISTS item_detail_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1034,6 +1117,126 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn upsert_watchlist_entry(
+        &mut self,
+        item_id: i64,
+        notes: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        self.conn.execute(
+            r#"
+            INSERT INTO watchlist_entries (item_id, notes, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(item_id) DO UPDATE SET
+                notes=excluded.notes,
+                updated_at=excluded.updated_at
+            "#,
+            params![item_id, notes, now.to_rfc3339(), now.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_watchlist_entry(&mut self, item_id: i64) -> anyhow::Result<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM watchlist_entries WHERE item_id = ?1",
+            params![item_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_watchlist_entries(&self) -> anyhow::Result<Vec<WatchlistEntryRow>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT w.item_id, i.title, i.current_price, i.num_bids, w.notes, w.created_at, w.updated_at
+            FROM watchlist_entries w
+            JOIN items i ON i.item_id = w.item_id
+            ORDER BY w.updated_at DESC, w.item_id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let created_at: String = row.get(5)?;
+            let updated_at: String = row.get(6)?;
+            let created_at = DateTime::parse_from_rfc3339(&created_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            let updated_at = DateTime::parse_from_rfc3339(&updated_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            Ok(WatchlistEntryRow {
+                item_id: row.get(0)?,
+                title: row.get(1)?,
+                current_price: row.get(2)?,
+                num_bids: row.get(3)?,
+                notes: row.get(4)?,
+                created_at,
+                updated_at,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn latest_computer_specs(&self, item_id: i64) -> anyhow::Result<Option<ComputerSpecs>> {
+        let detail = self.conn.query_row(
+            r#"
+            SELECT item_id, title, description, current_price, minimum_bid, buy_now_price,
+                   number_of_bids, default_shipping_price, seller_company_name,
+                   end_time, image_url_string, raw_json
+            FROM item_detail_snapshots
+            WHERE item_id = ?1
+            ORDER BY fetched_at DESC, id DESC
+            LIMIT 1
+            "#,
+            params![item_id],
+            |row| {
+                let raw: String = row.get(11)?;
+                let raw: Value = serde_json::from_str(&raw).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        11,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?;
+                Ok(ItemDetail {
+                    item_id: row.get(0)?,
+                    title: row.get(1)?,
+                    description: row.get(2)?,
+                    current_price: row.get(3)?,
+                    minimum_bid: row.get(4)?,
+                    buy_now_price: row.get(5)?,
+                    number_of_bids: row.get(6)?,
+                    default_shipping_price: row.get(7)?,
+                    seller_company_name: row.get(8)?,
+                    end_time: row.get(9)?,
+                    image_url_string: row.get(10)?,
+                    bid_summary: Vec::new(),
+                    auction_closed: None,
+                    raw,
+                })
+            },
+        );
+        match detail {
+            Ok(detail) => Ok(Some(ComputerSpecs::from_item_detail(&detail))),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn latest_profile_items(
@@ -1598,6 +1801,17 @@ mod tests {
         }
     }
 
+    fn sample_specs_detail() -> ItemDetail {
+        ItemDetail {
+            title: "Dell OptiPlex 3090 Micro Desktop".to_string(),
+            description: Some(
+                "Intel Core i5-10500T processor, 16GB RAM, 512GB SSD, Windows 11 Pro installed."
+                    .to_string(),
+            ),
+            ..sample_detail()
+        }
+    }
+
     #[test]
     fn search_query_matches_documented_general_search_defaults() {
         let query = SearchQuery::for_term("thinkpad", 2, 40);
@@ -1845,6 +2059,58 @@ mod tests {
         assert_eq!(diff.disappeared_items.len(), 0);
         assert_eq!(diff.price_changed_items.len(), 0);
         assert_eq!(diff.bid_count_changed_items.len(), 0);
+    }
+
+    #[test]
+    fn watchlist_entries_round_trip_and_preserve_notes() {
+        let mut store = Store::open(":memory:").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 8, 4, 1, 2, 3).unwrap();
+        store
+            .sync_search_items("thinkpad", 1, 40, now, &[sample_item()])
+            .unwrap();
+
+        store
+            .upsert_watchlist_entry(271987397, Some("possible daily driver"), now)
+            .unwrap();
+
+        let rows = store.list_watchlist_entries().unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item_id, 271987397);
+        assert_eq!(rows[0].title, "Lenovo ThinkPad T14 Gen 2");
+        assert_eq!(rows[0].notes.as_deref(), Some("possible daily driver"));
+    }
+
+    #[test]
+    fn watchlist_entry_updates_notes_and_can_be_removed() {
+        let mut store = Store::open(":memory:").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 8, 4, 1, 2, 3).unwrap();
+        store
+            .sync_search_items("thinkpad", 1, 40, now, &[sample_item()])
+            .unwrap();
+
+        store
+            .upsert_watchlist_entry(271987397, Some("first note"), now)
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271987397, Some("updated note"), now)
+            .unwrap();
+        let removed = store.remove_watchlist_entry(271987397).unwrap();
+
+        assert!(removed);
+        assert!(store.list_watchlist_entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn computer_specs_extract_core_hardware_fields() {
+        let specs = ComputerSpecs::from_item_detail(&sample_specs_detail());
+
+        assert_eq!(specs.cpu_model.as_deref(), Some("Intel Core i5-10500T"));
+        assert_eq!(specs.ram_gb, Some(16));
+        assert_eq!(specs.storage_gb, Some(512));
+        assert_eq!(specs.storage_kind.as_deref(), Some("SSD"));
+        assert_eq!(specs.os.as_deref(), Some("Windows 11 Pro"));
+        assert!(specs.form_factor.as_deref() == Some("Micro Desktop"));
     }
 
     #[test]

@@ -142,6 +142,34 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Add or update a manually interesting item in the watchlist.
+    WatchAdd {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// List manually marked watchlist items.
+    WatchList {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Remove one item from the watchlist.
+    WatchRemove {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Extract normalized computer specs from the latest stored detail snapshot.
+    DetailSpecs {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -327,6 +355,26 @@ fn main() -> anyhow::Result<()> {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let diff = store.latest_profile_diff(&slug, keyword.as_deref(), limit)?;
             println!("{}", serde_json::to_string_pretty(&diff)?);
+        }
+        Command::WatchAdd { item_id, notes, db } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            store.upsert_watchlist_entry(item_id, notes.as_deref(), Utc::now())?;
+            println!("watchlisted item {} in {}", item_id, db);
+        }
+        Command::WatchList { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.list_watchlist_entries()?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::WatchRemove { item_id, db } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let removed = store.remove_watchlist_entry(item_id)?;
+            println!("removed={} item_id={} db={}", removed, item_id, db);
+        }
+        Command::DetailSpecs { item_id, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let specs = store.latest_computer_specs(item_id)?;
+            println!("{}", serde_json::to_string_pretty(&specs)?);
         }
     }
 
