@@ -177,6 +177,11 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Refresh detail snapshots for all watchlist items.
+    WatchDetailSync {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// Remove one item from the watchlist.
     WatchRemove {
         #[arg(long)]
@@ -435,6 +440,23 @@ fn main() -> anyhow::Result<()> {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let rows = store.watchlist_summaries()?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::WatchDetailSync { db } => {
+            let api = ApiClient::new()?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let item_ids = store.watchlist_item_ids()?;
+            let mut snapshot_count = 0usize;
+            for item_id in item_ids {
+                let detail = api
+                    .item_detail(item_id)
+                    .context("item detail request failed")?;
+                store.sync_item_detail(Utc::now(), &detail)?;
+                snapshot_count += 1;
+            }
+            println!(
+                "synced {} watchlist detail snapshot(s) into {}",
+                snapshot_count, db
+            );
         }
         Command::WatchRemove { item_id, db } => {
             let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;

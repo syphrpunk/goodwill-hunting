@@ -1363,6 +1363,22 @@ impl Store {
         Ok(summaries)
     }
 
+    pub fn watchlist_item_ids(&self) -> anyhow::Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT item_id
+            FROM watchlist_entries
+            ORDER BY updated_at DESC, item_id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn latest_computer_specs(&self, item_id: i64) -> anyhow::Result<Option<ComputerSpecs>> {
         let detail = self.conn.query_row(
             r#"
@@ -2338,6 +2354,32 @@ mod tests {
         assert_eq!(rows[0].first_num_bids, Some(12));
         assert_eq!(rows[0].latest_num_bids, Some(15));
         assert_eq!(rows[0].bid_delta, Some(3));
+    }
+
+    #[test]
+    fn watchlist_item_ids_return_latest_manual_selection_order() {
+        let mut store = Store::open(":memory:").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 8, 4, 6, 0, 0).unwrap();
+        let later = Utc.with_ymd_and_hms(2026, 8, 4, 6, 5, 0).unwrap();
+        store
+            .sync_search_items(
+                "mixed",
+                1,
+                40,
+                now,
+                &[sample_item(), sample_optiplex_item()],
+            )
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271987397, Some("first"), now)
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271978024, Some("second"), later)
+            .unwrap();
+
+        let item_ids = store.watchlist_item_ids().unwrap();
+
+        assert_eq!(item_ids, vec![271978024, 271987397]);
     }
 
     #[test]
