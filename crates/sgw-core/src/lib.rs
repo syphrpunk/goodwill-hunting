@@ -107,6 +107,43 @@ impl SearchQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedSearchProfile {
+    pub id: i64,
+    pub slug: String,
+    pub label: String,
+    pub search_text: String,
+    pub category_id: i64,
+    pub cat_ids: String,
+    pub sort_column: String,
+    pub sort_descending: bool,
+    pub page_size: u32,
+    pub use_buyer_prefs: bool,
+    pub search_closed_auctions: bool,
+    pub closed_days_back: u32,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl TrackedSearchProfile {
+    pub fn to_query(&self, page: u32) -> SearchQuery {
+        let mut query = SearchQuery::base(&self.search_text, page, self.page_size);
+        query.category_id = self.category_id;
+        query.cat_ids = self.cat_ids.clone();
+        query.selected_category_ids = self.cat_ids.clone();
+        query.sort_column = self.sort_column.clone();
+        query.sort_descending = self.sort_descending.to_string();
+        query.use_buyer_prefs = self.use_buyer_prefs.to_string();
+        query.search_closed_auctions = self.search_closed_auctions.to_string();
+        query.closed_auction_days_back = self.closed_days_back.to_string();
+        if self.search_closed_auctions && self.closed_days_back > 0 {
+            query.closed_auction_ending_date = Utc::now().format("%-m/%-d/%Y").to_string();
+        }
+        query
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchItem {
     #[serde(rename = "itemId")]
     pub item_id: i64,
@@ -365,6 +402,51 @@ pub struct DetailSyncSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileRunRow {
+    pub run_id: i64,
+    pub profile_id: i64,
+    pub profile_slug: String,
+    pub page: u32,
+    pub page_size: u32,
+    pub result_count: u32,
+    pub completed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileItemRow {
+    pub run_id: i64,
+    pub item_id: i64,
+    pub title: String,
+    pub current_price: Option<f64>,
+    pub num_bids: Option<i64>,
+    pub end_time: Option<String>,
+    pub first_seen_in_profile: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileDeltaRow {
+    pub item_id: i64,
+    pub title: String,
+    pub previous_price: Option<f64>,
+    pub latest_price: Option<f64>,
+    pub previous_num_bids: Option<i64>,
+    pub latest_num_bids: Option<i64>,
+    pub previous_end_time: Option<String>,
+    pub latest_end_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileDiff {
+    pub profile_slug: String,
+    pub latest_run_id: i64,
+    pub previous_run_id: i64,
+    pub new_items: Vec<ProfileDeltaRow>,
+    pub disappeared_items: Vec<ProfileDeltaRow>,
+    pub price_changed_items: Vec<ProfileDeltaRow>,
+    pub bid_count_changed_items: Vec<ProfileDeltaRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BidHistoryRow {
     pub snapshot_id: i64,
     pub item_id: i64,
@@ -401,6 +483,23 @@ impl Store {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS tracked_search_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                search_text TEXT NOT NULL,
+                category_id INTEGER NOT NULL,
+                cat_ids TEXT NOT NULL,
+                sort_column TEXT NOT NULL,
+                sort_descending INTEGER NOT NULL,
+                page_size INTEGER NOT NULL,
+                use_buyer_prefs INTEGER NOT NULL,
+                search_closed_auctions INTEGER NOT NULL,
+                closed_days_back INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS items (
                 item_id INTEGER PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -419,6 +518,7 @@ impl Store {
             );
             CREATE TABLE IF NOT EXISTS observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER,
                 search_text TEXT NOT NULL,
                 item_id INTEGER NOT NULL,
                 observed_at TEXT NOT NULL,
@@ -426,18 +526,21 @@ impl Store {
                 num_bids INTEGER,
                 end_time TEXT,
                 raw_json TEXT NOT NULL,
-                FOREIGN KEY (item_id) REFERENCES items(item_id)
+                FOREIGN KEY (item_id) REFERENCES items(item_id),
+                FOREIGN KEY (run_id) REFERENCES search_runs(id)
             );
             CREATE INDEX IF NOT EXISTS idx_observations_item_id ON observations(item_id);
             CREATE INDEX IF NOT EXISTS idx_observations_search_text ON observations(search_text);
             CREATE TABLE IF NOT EXISTS search_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER,
                 search_text TEXT NOT NULL,
                 page INTEGER NOT NULL,
                 page_size INTEGER NOT NULL,
                 result_count INTEGER NOT NULL,
                 started_at TEXT NOT NULL,
-                completed_at TEXT NOT NULL
+                completed_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES tracked_search_profiles(id)
             );
             CREATE TABLE IF NOT EXISTS item_detail_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -477,7 +580,141 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_bid_history_entries_item_id ON bid_history_entries(item_id);
             "#,
         )?;
+        let has_profile_id = {
+            let mut stmt = conn.prepare("PRAGMA table_info(search_runs)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for row in rows {
+                if row? == "profile_id" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_profile_id {
+            conn.execute(
+                "ALTER TABLE search_runs ADD COLUMN profile_id INTEGER REFERENCES tracked_search_profiles(id)",
+                [],
+            )?;
+        }
+        let has_observation_run_id = {
+            let mut stmt = conn.prepare("PRAGMA table_info(observations)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for row in rows {
+                if row? == "run_id" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_observation_run_id {
+            conn.execute(
+                "ALTER TABLE observations ADD COLUMN run_id INTEGER REFERENCES search_runs(id)",
+                [],
+            )?;
+        }
         Ok(Self { conn })
+    }
+
+    pub fn create_tracked_profile(
+        &mut self,
+        profile: &TrackedSearchProfile,
+    ) -> anyhow::Result<i64> {
+        self.conn.execute(
+            r#"
+            INSERT INTO tracked_search_profiles (
+                slug, label, search_text, category_id, cat_ids, sort_column, sort_descending,
+                page_size, use_buyer_prefs, search_closed_auctions, closed_days_back,
+                enabled, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            "#,
+            params![
+                profile.slug,
+                profile.label,
+                profile.search_text,
+                profile.category_id,
+                profile.cat_ids,
+                profile.sort_column,
+                i64::from(profile.sort_descending),
+                i64::from(profile.page_size),
+                i64::from(profile.use_buyer_prefs),
+                i64::from(profile.search_closed_auctions),
+                i64::from(profile.closed_days_back),
+                i64::from(profile.enabled),
+                profile.created_at.to_rfc3339(),
+                profile.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_tracked_profiles(&self) -> anyhow::Result<Vec<TrackedSearchProfile>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, slug, label, search_text, category_id, cat_ids, sort_column,
+                   sort_descending, page_size, use_buyer_prefs, search_closed_auctions,
+                   closed_days_back, enabled, created_at, updated_at
+            FROM tracked_search_profiles
+            ORDER BY slug ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let created_at: String = row.get(13)?;
+            let updated_at: String = row.get(14)?;
+            let created_at = DateTime::parse_from_rfc3339(&created_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        13,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            let updated_at = DateTime::parse_from_rfc3339(&updated_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        14,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            Ok(TrackedSearchProfile {
+                id: row.get(0)?,
+                slug: row.get(1)?,
+                label: row.get(2)?,
+                search_text: row.get(3)?,
+                category_id: row.get(4)?,
+                cat_ids: row.get(5)?,
+                sort_column: row.get(6)?,
+                sort_descending: row.get(7)?,
+                page_size: row.get::<_, i64>(8)? as u32,
+                use_buyer_prefs: row.get(9)?,
+                search_closed_auctions: row.get(10)?,
+                closed_days_back: row.get::<_, i64>(11)? as u32,
+                enabled: row.get(12)?,
+                created_at,
+                updated_at,
+            })
+        })?;
+        let mut profiles = Vec::new();
+        for row in rows {
+            profiles.push(row?);
+        }
+        Ok(profiles)
+    }
+
+    pub fn get_tracked_profile_by_slug(
+        &self,
+        slug: &str,
+    ) -> anyhow::Result<Option<TrackedSearchProfile>> {
+        Ok(self
+            .list_tracked_profiles()?
+            .into_iter()
+            .find(|profile| profile.slug == slug))
     }
 
     pub fn sync_search_items(
@@ -488,10 +725,42 @@ impl Store {
         observed_at: DateTime<Utc>,
         items: &[SearchItem],
     ) -> anyhow::Result<SyncSummary> {
+        self.sync_search_items_internal(None, search_text, page, page_size, observed_at, items)
+    }
+
+    pub fn sync_search_items_for_profile(
+        &mut self,
+        profile_id: i64,
+        search_text: &str,
+        page: u32,
+        page_size: u32,
+        observed_at: DateTime<Utc>,
+        items: &[SearchItem],
+    ) -> anyhow::Result<SyncSummary> {
+        self.sync_search_items_internal(
+            Some(profile_id),
+            search_text,
+            page,
+            page_size,
+            observed_at,
+            items,
+        )
+    }
+
+    fn sync_search_items_internal(
+        &mut self,
+        profile_id: Option<i64>,
+        search_text: &str,
+        page: u32,
+        page_size: u32,
+        observed_at: DateTime<Utc>,
+        items: &[SearchItem],
+    ) -> anyhow::Result<SyncSummary> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO search_runs (search_text, page, page_size, result_count, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO search_runs (profile_id, search_text, page, page_size, result_count, started_at, completed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
+                profile_id,
                 search_text,
                 i64::from(page),
                 i64::from(page_size),
@@ -556,10 +825,11 @@ impl Store {
             tx.execute(
                 r#"
                 INSERT INTO observations (
-                    search_text, item_id, observed_at, current_price, num_bids, end_time, raw_json
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    run_id, search_text, item_id, observed_at, current_price, num_bids, end_time, raw_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 "#,
                 params![
+                    run_id,
                     search_text,
                     item.item_id,
                     observed_at.to_rfc3339(),
@@ -725,6 +995,304 @@ impl Store {
             items.push(row?);
         }
         Ok(items)
+    }
+
+    pub fn list_profile_runs(&self, slug: &str, limit: u32) -> anyhow::Result<Vec<ProfileRunRow>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT sr.id, sr.profile_id, p.slug, sr.page, sr.page_size, sr.result_count, sr.completed_at
+            FROM search_runs sr
+            JOIN tracked_search_profiles p ON p.id = sr.profile_id
+            WHERE p.slug = ?1
+            ORDER BY sr.completed_at DESC, sr.id DESC
+            LIMIT ?2
+            "#,
+        )?;
+        let rows = stmt.query_map(params![slug, i64::from(limit)], |row| {
+            let completed_at: String = row.get(6)?;
+            let completed_at = DateTime::parse_from_rfc3339(&completed_at)
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?
+                .with_timezone(&Utc);
+            Ok(ProfileRunRow {
+                run_id: row.get(0)?,
+                profile_id: row.get(1)?,
+                profile_slug: row.get(2)?,
+                page: row.get::<_, i64>(3)? as u32,
+                page_size: row.get::<_, i64>(4)? as u32,
+                result_count: row.get::<_, i64>(5)? as u32,
+                completed_at,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn latest_profile_items(
+        &self,
+        slug: &str,
+        keyword: Option<&str>,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ProfileItemRow>> {
+        let latest_run: (i64, i64) = self.conn.query_row(
+            r#"
+            SELECT sr.id, sr.profile_id
+            FROM search_runs sr
+            JOIN tracked_search_profiles p ON p.id = sr.profile_id
+            WHERE p.slug = ?1
+            ORDER BY sr.completed_at DESC, sr.id DESC
+            LIMIT 1
+            "#,
+            params![slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        self.profile_items_for_run_with_first_seen(latest_run.0, latest_run.1, keyword, limit)
+    }
+
+    pub fn latest_profile_diff(
+        &self,
+        slug: &str,
+        keyword: Option<&str>,
+        limit: u32,
+    ) -> anyhow::Result<Option<ProfileDiff>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT sr.id
+            FROM search_runs sr
+            JOIN tracked_search_profiles p ON p.id = sr.profile_id
+            WHERE p.slug = ?1
+            ORDER BY sr.completed_at DESC, sr.id DESC
+            LIMIT 2
+            "#,
+        )?;
+        let mut rows = stmt.query(params![slug])?;
+        let latest_run_id: i64 = match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Ok(None),
+        };
+        let previous_run_id: i64 = match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Ok(None),
+        };
+
+        let latest_rows = self.profile_items_for_run(latest_run_id, keyword, limit)?;
+        let previous_rows = self.profile_items_for_run(previous_run_id, keyword, limit)?;
+
+        let mut latest_map = std::collections::BTreeMap::new();
+        for row in latest_rows {
+            latest_map.insert(row.item_id, row);
+        }
+        let mut previous_map = std::collections::BTreeMap::new();
+        for row in previous_rows {
+            previous_map.insert(row.item_id, row);
+        }
+
+        let mut new_items = Vec::new();
+        let mut disappeared_items = Vec::new();
+        let mut price_changed_items = Vec::new();
+        let mut bid_count_changed_items = Vec::new();
+
+        for (item_id, latest) in &latest_map {
+            match previous_map.get(item_id) {
+                None => new_items.push(ProfileDeltaRow {
+                    item_id: *item_id,
+                    title: latest.title.clone(),
+                    previous_price: None,
+                    latest_price: latest.current_price,
+                    previous_num_bids: None,
+                    latest_num_bids: latest.num_bids,
+                    previous_end_time: None,
+                    latest_end_time: latest.end_time.clone(),
+                }),
+                Some(previous) => {
+                    if latest.current_price != previous.current_price {
+                        price_changed_items.push(ProfileDeltaRow {
+                            item_id: *item_id,
+                            title: latest.title.clone(),
+                            previous_price: previous.current_price,
+                            latest_price: latest.current_price,
+                            previous_num_bids: previous.num_bids,
+                            latest_num_bids: latest.num_bids,
+                            previous_end_time: previous.end_time.clone(),
+                            latest_end_time: latest.end_time.clone(),
+                        });
+                    }
+                    if latest.num_bids != previous.num_bids {
+                        bid_count_changed_items.push(ProfileDeltaRow {
+                            item_id: *item_id,
+                            title: latest.title.clone(),
+                            previous_price: previous.current_price,
+                            latest_price: latest.current_price,
+                            previous_num_bids: previous.num_bids,
+                            latest_num_bids: latest.num_bids,
+                            previous_end_time: previous.end_time.clone(),
+                            latest_end_time: latest.end_time.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        for (item_id, previous) in &previous_map {
+            if !latest_map.contains_key(item_id) {
+                disappeared_items.push(ProfileDeltaRow {
+                    item_id: *item_id,
+                    title: previous.title.clone(),
+                    previous_price: previous.current_price,
+                    latest_price: None,
+                    previous_num_bids: previous.num_bids,
+                    latest_num_bids: None,
+                    previous_end_time: previous.end_time.clone(),
+                    latest_end_time: None,
+                });
+            }
+        }
+
+        Ok(Some(ProfileDiff {
+            profile_slug: slug.to_string(),
+            latest_run_id,
+            previous_run_id,
+            new_items,
+            disappeared_items,
+            price_changed_items,
+            bid_count_changed_items,
+        }))
+    }
+
+    fn profile_items_for_run_with_first_seen(
+        &self,
+        run_id: i64,
+        profile_id: i64,
+        keyword: Option<&str>,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ProfileItemRow>> {
+        let needle = keyword.map(|k| format!("%{}%", k.to_lowercase()));
+        let sql = if needle.is_some() {
+            r#"
+            SELECT o.run_id, o.item_id, i.title, o.current_price, o.num_bids, o.end_time,
+                   NOT EXISTS (
+                       SELECT 1
+                       FROM observations prior_o
+                       JOIN search_runs prior_sr ON prior_sr.id = prior_o.run_id
+                       WHERE prior_sr.profile_id = ?2
+                         AND prior_o.item_id = o.item_id
+                         AND prior_sr.id < ?1
+                   ) as first_seen_in_profile
+            FROM observations o
+            JOIN items i ON i.item_id = o.item_id
+            WHERE o.run_id = ?1
+              AND (LOWER(i.title) LIKE ?3 OR LOWER(o.raw_json) LIKE ?3)
+            ORDER BY o.num_bids DESC, o.current_price DESC, o.item_id DESC
+            LIMIT ?4
+            "#
+        } else {
+            r#"
+            SELECT o.run_id, o.item_id, i.title, o.current_price, o.num_bids, o.end_time,
+                   NOT EXISTS (
+                       SELECT 1
+                       FROM observations prior_o
+                       JOIN search_runs prior_sr ON prior_sr.id = prior_o.run_id
+                       WHERE prior_sr.profile_id = ?2
+                         AND prior_o.item_id = o.item_id
+                         AND prior_sr.id < ?1
+                   ) as first_seen_in_profile
+            FROM observations o
+            JOIN items i ON i.item_id = o.item_id
+            WHERE o.run_id = ?1
+            ORDER BY o.num_bids DESC, o.current_price DESC, o.item_id DESC
+            LIMIT ?3
+            "#
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mapper = |row: &rusqlite::Row<'_>| {
+            Ok(ProfileItemRow {
+                run_id: row.get(0)?,
+                item_id: row.get(1)?,
+                title: row.get(2)?,
+                current_price: row.get(3)?,
+                num_bids: row.get(4)?,
+                end_time: row.get(5)?,
+                first_seen_in_profile: row.get(6)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(needle) = needle {
+            let rows = stmt.query_map(
+                params![run_id, profile_id, needle, i64::from(limit)],
+                mapper,
+            )?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let rows = stmt.query_map(params![run_id, profile_id, i64::from(limit)], mapper)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn profile_items_for_run(
+        &self,
+        run_id: i64,
+        keyword: Option<&str>,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ProfileItemRow>> {
+        let needle = keyword.map(|k| format!("%{}%", k.to_lowercase()));
+        let sql = if needle.is_some() {
+            r#"
+            SELECT o.run_id, o.item_id, i.title, o.current_price, o.num_bids, o.end_time, 0
+            FROM observations o
+            JOIN items i ON i.item_id = o.item_id
+            WHERE o.run_id = ?1
+              AND (LOWER(i.title) LIKE ?2 OR LOWER(o.raw_json) LIKE ?2)
+            ORDER BY o.num_bids DESC, o.current_price DESC, o.item_id DESC
+            LIMIT ?3
+            "#
+        } else {
+            r#"
+            SELECT o.run_id, o.item_id, i.title, o.current_price, o.num_bids, o.end_time, 0
+            FROM observations o
+            JOIN items i ON i.item_id = o.item_id
+            WHERE o.run_id = ?1
+            ORDER BY o.num_bids DESC, o.current_price DESC, o.item_id DESC
+            LIMIT ?2
+            "#
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mapper = |row: &rusqlite::Row<'_>| {
+            Ok(ProfileItemRow {
+                run_id: row.get(0)?,
+                item_id: row.get(1)?,
+                title: row.get(2)?,
+                current_price: row.get(3)?,
+                num_bids: row.get(4)?,
+                end_time: row.get(5)?,
+                first_seen_in_profile: false,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(needle) = needle {
+            let rows = stmt.query_map(params![run_id, needle, i64::from(limit)], mapper)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let rows = stmt.query_map(params![run_id, i64::from(limit)], mapper)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn latest_bid_history(
@@ -984,6 +1552,52 @@ mod tests {
         detail
     }
 
+    fn sample_profile() -> TrackedSearchProfile {
+        TrackedSearchProfile {
+            id: 1,
+            slug: "computers-electronics-new".to_string(),
+            label: "Computers & Electronics / Newly Listed".to_string(),
+            search_text: String::new(),
+            category_id: 7,
+            cat_ids: "0,-1,7".to_string(),
+            sort_column: "1".to_string(),
+            sort_descending: true,
+            page_size: 40,
+            use_buyer_prefs: true,
+            search_closed_auctions: false,
+            closed_days_back: 0,
+            enabled: true,
+            created_at: Utc.with_ymd_and_hms(2026, 8, 3, 12, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 8, 3, 12, 0, 0).unwrap(),
+        }
+    }
+
+    fn sample_optiplex_item() -> SearchItem {
+        SearchItem {
+            item_id: 271978024,
+            title: "Dell OptiPlex 3090".to_string(),
+            current_price: Some(141.0),
+            num_bids: Some(20),
+            minimum_bid: Some(142.0),
+            buy_now_price: None,
+            image_url: Some("https://example.test/optiplex.jpg".to_string()),
+            end_time: Some("2026-08-03T23:39:00Z".to_string()),
+            seller_id: Some(43),
+            category_name: Some("Computers".to_string()),
+            listing_type: Some(1),
+            shipping_price: Some(24.95),
+        }
+    }
+
+    fn sample_item_with_changes() -> SearchItem {
+        SearchItem {
+            current_price: Some(125.0),
+            num_bids: Some(15),
+            minimum_bid: Some(126.0),
+            ..sample_item()
+        }
+    }
+
     #[test]
     fn search_query_matches_documented_general_search_defaults() {
         let query = SearchQuery::for_term("thinkpad", 2, 40);
@@ -1008,6 +1622,19 @@ mod tests {
         assert_eq!(query.search_closed_auctions, "true");
         assert_eq!(query.closed_auction_days_back, "7");
         assert_eq!(query.closed_auction_ending_date, "8/3/2026");
+    }
+
+    #[test]
+    fn tracked_search_profile_builds_newly_listed_category_query() {
+        let query = sample_profile().to_query(1);
+
+        assert_eq!(query.search_text, "");
+        assert_eq!(query.category_id, 7);
+        assert_eq!(query.cat_ids, "0,-1,7");
+        assert_eq!(query.sort_column, "1");
+        assert_eq!(query.sort_descending, "true");
+        assert_eq!(query.page_size, "40");
+        assert_eq!(query.use_buyer_prefs, "true");
     }
 
     #[test]
@@ -1042,6 +1669,21 @@ mod tests {
     }
 
     #[test]
+    fn tracked_search_profile_round_trips_in_sqlite() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile = sample_profile();
+
+        let profile_id = store.create_tracked_profile(&profile).unwrap();
+        let profiles = store.list_tracked_profiles().unwrap();
+
+        assert!(profile_id > 0);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].slug, "computers-electronics-new");
+        assert_eq!(profiles[0].category_id, 7);
+        assert_eq!(profiles[0].cat_ids, "0,-1,7");
+    }
+
+    #[test]
     fn repeated_sync_counts_new_inserts_accurately() {
         let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
         let mut store = Store::open(":memory:").unwrap();
@@ -1063,6 +1705,146 @@ mod tests {
         assert_eq!(second.inserted_items, 0);
         assert_eq!(second.recorded_observations, 1);
         assert_eq!(observation_count, 2);
+    }
+
+    #[test]
+    fn profile_backed_sync_records_profile_id_on_search_run() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let items = vec![sample_item()];
+
+        let summary = store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, observed_at, &items)
+            .unwrap();
+        let recorded_profile_id: i64 = store
+            .conn
+            .query_row(
+                "SELECT profile_id FROM search_runs WHERE id = ?1",
+                params![summary.run_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(recorded_profile_id, profile_id);
+    }
+
+    #[test]
+    fn tracked_profile_runs_list_recent_runs() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 10, 11).unwrap();
+
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, t1, &[sample_item()])
+            .unwrap();
+        store
+            .sync_search_items_for_profile(profile_id, "", 2, 40, t2, &[sample_optiplex_item()])
+            .unwrap();
+
+        let runs = store
+            .list_profile_runs("computers-electronics-new", 10)
+            .unwrap();
+
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].page, 2);
+        assert_eq!(runs[0].result_count, 1);
+        assert_eq!(runs[1].page, 1);
+    }
+
+    #[test]
+    fn latest_profile_items_can_be_filtered_and_mark_first_seen() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 10, 11).unwrap();
+
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, t1, &[sample_item()])
+            .unwrap();
+        store
+            .sync_search_items_for_profile(
+                profile_id,
+                "",
+                1,
+                40,
+                t2,
+                &[sample_item(), sample_optiplex_item()],
+            )
+            .unwrap();
+
+        let rows = store
+            .latest_profile_items("computers-electronics-new", Some("optiplex"), 10)
+            .unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item_id, 271978024);
+        assert!(rows[0].first_seen_in_profile);
+    }
+
+    #[test]
+    fn latest_profile_diff_reports_new_disappeared_and_changed_items() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 10, 11).unwrap();
+
+        store
+            .sync_search_items_for_profile(
+                profile_id,
+                "",
+                1,
+                40,
+                t1,
+                &[sample_item(), sample_optiplex_item()],
+            )
+            .unwrap();
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, t2, &[sample_item_with_changes()])
+            .unwrap();
+
+        let diff = store
+            .latest_profile_diff("computers-electronics-new", None, 20)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(diff.new_items.len(), 0);
+        assert_eq!(diff.disappeared_items.len(), 1);
+        assert_eq!(diff.disappeared_items[0].item_id, 271978024);
+        assert_eq!(diff.price_changed_items.len(), 1);
+        assert_eq!(diff.price_changed_items[0].item_id, 271987397);
+        assert_eq!(diff.price_changed_items[0].previous_price, Some(100.0));
+        assert_eq!(diff.price_changed_items[0].latest_price, Some(125.0));
+        assert_eq!(diff.bid_count_changed_items.len(), 1);
+        assert_eq!(diff.bid_count_changed_items[0].previous_num_bids, Some(12));
+        assert_eq!(diff.bid_count_changed_items[0].latest_num_bids, Some(15));
+    }
+
+    #[test]
+    fn latest_profile_diff_can_be_keyword_narrowed() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 3, 10, 10, 11).unwrap();
+
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, t1, &[sample_item()])
+            .unwrap();
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, t2, &[sample_optiplex_item()])
+            .unwrap();
+
+        let diff = store
+            .latest_profile_diff("computers-electronics-new", Some("optiplex"), 20)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(diff.new_items.len(), 1);
+        assert_eq!(diff.new_items[0].item_id, 271978024);
+        assert_eq!(diff.disappeared_items.len(), 0);
+        assert_eq!(diff.price_changed_items.len(), 0);
+        assert_eq!(diff.bid_count_changed_items.len(), 0);
     }
 
     #[test]

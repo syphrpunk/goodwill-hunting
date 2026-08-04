@@ -1,7 +1,7 @@
 use anyhow::Context;
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use sgw_core::{ApiClient, SearchQuery, Store, default_db_path};
+use sgw_core::{ApiClient, SearchQuery, Store, TrackedSearchProfile, default_db_path};
 
 #[derive(Debug, Parser)]
 #[command(name = "sgw", about = "ShopGoodwill extraction and storage MVP")]
@@ -71,6 +71,74 @@ enum Command {
     BidHistoryDiff {
         #[arg(long)]
         item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Add a tracked category/search profile for recurring snapshots.
+    TrackAddCategory {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        label: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long)]
+        category_id: i64,
+        #[arg(long)]
+        cat_ids: String,
+        #[arg(long, default_value = "1")]
+        sort_column: String,
+        #[arg(long, default_value_t = false)]
+        desc: bool,
+        #[arg(long, default_value_t = 40)]
+        page_size: u32,
+        #[arg(long, default_value_t = true)]
+        use_buyer_prefs: bool,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// List tracked category/search profiles.
+    TrackList {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Run one tracked profile for N pages and persist the snapshots.
+    TrackSync {
+        #[arg(long)]
+        slug: String,
+        #[arg(long, default_value_t = 1)]
+        pages: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// List recent sync runs for one tracked profile.
+    TrackRuns {
+        #[arg(long)]
+        slug: String,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Show latest items from one tracked profile, optionally narrowed by keyword.
+    TrackItems {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        keyword: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Compare the latest two runs for one tracked profile.
+    TrackDiff {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        keyword: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
@@ -164,6 +232,100 @@ fn main() -> anyhow::Result<()> {
         Command::BidHistoryDiff { item_id, db } => {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let diff = store.latest_bid_history_diff(item_id)?;
+            println!("{}", serde_json::to_string_pretty(&diff)?);
+        }
+        Command::TrackAddCategory {
+            slug,
+            label,
+            query,
+            category_id,
+            cat_ids,
+            sort_column,
+            desc,
+            page_size,
+            use_buyer_prefs,
+            db,
+        } => {
+            let now = Utc::now();
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let profile = TrackedSearchProfile {
+                id: 0,
+                slug,
+                label,
+                search_text: query,
+                category_id,
+                cat_ids,
+                sort_column,
+                sort_descending: desc,
+                page_size,
+                use_buyer_prefs,
+                search_closed_auctions: false,
+                closed_days_back: 0,
+                enabled: true,
+                created_at: now,
+                updated_at: now,
+            };
+            let profile_id = store.create_tracked_profile(&profile)?;
+            println!("created tracked profile {} in {}", profile_id, db);
+        }
+        Command::TrackList { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&store.list_tracked_profiles()?)?
+            );
+        }
+        Command::TrackSync { slug, pages, db } => {
+            let api = ApiClient::new()?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let profile = store
+                .get_tracked_profile_by_slug(&slug)?
+                .with_context(|| format!("no tracked profile found for slug {slug}"))?;
+            let observed_at = Utc::now();
+            let mut total_new_items = 0usize;
+            let mut total_observations = 0usize;
+            for page in 1..=pages {
+                let request = profile.to_query(page);
+                let items = api.search(&request).context("search request failed")?;
+                let summary = store.sync_search_items_for_profile(
+                    profile.id,
+                    &profile.search_text,
+                    page,
+                    profile.page_size,
+                    observed_at,
+                    &items,
+                )?;
+                total_new_items += summary.inserted_items;
+                total_observations += summary.recorded_observations;
+            }
+            println!(
+                "synced profile {} across {} page(s): {} new items, {} observations into {}",
+                profile.slug, pages, total_new_items, total_observations, db
+            );
+        }
+        Command::TrackRuns { slug, limit, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let runs = store.list_profile_runs(&slug, limit)?;
+            println!("{}", serde_json::to_string_pretty(&runs)?);
+        }
+        Command::TrackItems {
+            slug,
+            keyword,
+            limit,
+            db,
+        } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.latest_profile_items(&slug, keyword.as_deref(), limit)?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::TrackDiff {
+            slug,
+            keyword,
+            limit,
+            db,
+        } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let diff = store.latest_profile_diff(&slug, keyword.as_deref(), limit)?;
             println!("{}", serde_json::to_string_pretty(&diff)?);
         }
     }
