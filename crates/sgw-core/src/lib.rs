@@ -122,6 +122,8 @@ pub struct TrackedSearchProfile {
     pub search_closed_auctions: bool,
     pub closed_days_back: u32,
     pub enabled: bool,
+    pub schedule_every_hours: Option<u32>,
+    pub last_run_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -573,6 +575,8 @@ impl Store {
                 search_closed_auctions INTEGER NOT NULL,
                 closed_days_back INTEGER NOT NULL,
                 enabled INTEGER NOT NULL,
+                schedule_every_hours INTEGER,
+                last_run_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -681,6 +685,36 @@ impl Store {
                 [],
             )?;
         }
+        let has_schedule_every_hours = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tracked_search_profiles)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut cols = Vec::new();
+            for row in rows {
+                cols.push(row?);
+            }
+            cols.contains(&"schedule_every_hours".to_string())
+        };
+        if !has_schedule_every_hours {
+            conn.execute(
+                "ALTER TABLE tracked_search_profiles ADD COLUMN schedule_every_hours INTEGER",
+                [],
+            )?;
+        }
+        let has_last_run_at = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tracked_search_profiles)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut cols = Vec::new();
+            for row in rows {
+                cols.push(row?);
+            }
+            cols.contains(&"last_run_at".to_string())
+        };
+        if !has_last_run_at {
+            conn.execute(
+                "ALTER TABLE tracked_search_profiles ADD COLUMN last_run_at TEXT",
+                [],
+            )?;
+        }
         let has_observation_run_id = {
             let mut stmt = conn.prepare("PRAGMA table_info(observations)")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -711,8 +745,8 @@ impl Store {
             INSERT INTO tracked_search_profiles (
                 slug, label, search_text, category_id, cat_ids, sort_column, sort_descending,
                 page_size, use_buyer_prefs, search_closed_auctions, closed_days_back,
-                enabled, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                enabled, schedule_every_hours, last_run_at, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             "#,
             params![
                 profile.slug,
@@ -727,6 +761,8 @@ impl Store {
                 i64::from(profile.search_closed_auctions),
                 i64::from(profile.closed_days_back),
                 i64::from(profile.enabled),
+                profile.schedule_every_hours.map(i64::from),
+                profile.last_run_at.map(|ts| ts.to_rfc3339()),
                 profile.created_at.to_rfc3339(),
                 profile.updated_at.to_rfc3339(),
             ],
@@ -739,18 +775,33 @@ impl Store {
             r#"
             SELECT id, slug, label, search_text, category_id, cat_ids, sort_column,
                    sort_descending, page_size, use_buyer_prefs, search_closed_auctions,
-                   closed_days_back, enabled, created_at, updated_at
+                   closed_days_back, enabled, schedule_every_hours, last_run_at, created_at, updated_at
             FROM tracked_search_profiles
             ORDER BY slug ASC
             "#,
         )?;
         let rows = stmt.query_map([], |row| {
-            let created_at: String = row.get(13)?;
-            let updated_at: String = row.get(14)?;
+            let last_run_at: Option<String> = row.get(14)?;
+            let created_at: String = row.get(15)?;
+            let updated_at: String = row.get(16)?;
+            let last_run_at = match last_run_at {
+                Some(value) => Some(
+                    DateTime::parse_from_rfc3339(&value)
+                        .map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                14,
+                                rusqlite::types::Type::Text,
+                                Box::new(err),
+                            )
+                        })?
+                        .with_timezone(&Utc),
+                ),
+                None => None,
+            };
             let created_at = DateTime::parse_from_rfc3339(&created_at)
                 .map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        13,
+                        15,
                         rusqlite::types::Type::Text,
                         Box::new(err),
                     )
@@ -759,7 +810,7 @@ impl Store {
             let updated_at = DateTime::parse_from_rfc3339(&updated_at)
                 .map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        14,
+                        16,
                         rusqlite::types::Type::Text,
                         Box::new(err),
                     )
@@ -779,6 +830,8 @@ impl Store {
                 search_closed_auctions: row.get(10)?,
                 closed_days_back: row.get::<_, i64>(11)? as u32,
                 enabled: row.get(12)?,
+                schedule_every_hours: row.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+                last_run_at,
                 created_at,
                 updated_at,
             })
@@ -798,6 +851,36 @@ impl Store {
             .list_tracked_profiles()?
             .into_iter()
             .find(|profile| profile.slug == slug))
+    }
+
+    pub fn set_profile_schedule(
+        &mut self,
+        slug: &str,
+        every_hours: Option<u32>,
+    ) -> anyhow::Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE tracked_search_profiles SET schedule_every_hours = ?1, updated_at = ?2 WHERE slug = ?3",
+            params![every_hours.map(i64::from), Utc::now().to_rfc3339(), slug],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn due_tracked_profiles(
+        &self,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<TrackedSearchProfile>> {
+        let profiles = self.list_tracked_profiles()?;
+        Ok(profiles
+            .into_iter()
+            .filter(|profile| profile.enabled)
+            .filter(|profile| match profile.schedule_every_hours {
+                None => false,
+                Some(hours) => match profile.last_run_at {
+                    None => true,
+                    Some(last) => last + chrono::Duration::hours(hours as i64) <= now,
+                },
+            })
+            .collect())
     }
 
     pub fn sync_search_items(
@@ -925,6 +1008,12 @@ impl Store {
         }
 
         tx.commit()?;
+        if let Some(profile_id) = profile_id {
+            self.conn.execute(
+                "UPDATE tracked_search_profiles SET last_run_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![observed_at.to_rfc3339(), profile_id],
+            )?;
+        }
 
         Ok(SyncSummary {
             inserted_items,
@@ -1770,6 +1859,8 @@ mod tests {
             search_closed_auctions: false,
             closed_days_back: 0,
             enabled: true,
+            schedule_every_hours: None,
+            last_run_at: None,
             created_at: Utc.with_ymd_and_hms(2026, 8, 3, 12, 0, 0).unwrap(),
             updated_at: Utc.with_ymd_and_hms(2026, 8, 3, 12, 0, 0).unwrap(),
         }
@@ -1895,6 +1986,46 @@ mod tests {
         assert_eq!(profiles[0].slug, "computers-electronics-new");
         assert_eq!(profiles[0].category_id, 7);
         assert_eq!(profiles[0].cat_ids, "0,-1,7");
+        assert_eq!(profiles[0].schedule_every_hours, None);
+        assert_eq!(profiles[0].last_run_at, None);
+    }
+
+    #[test]
+    fn tracked_profile_schedule_updates_and_due_selection_work() {
+        let mut store = Store::open(":memory:").unwrap();
+        let mut profile = sample_profile();
+        profile.schedule_every_hours = Some(4);
+        profile.last_run_at = Some(Utc.with_ymd_and_hms(2026, 8, 3, 0, 0, 0).unwrap());
+        store.create_tracked_profile(&profile).unwrap();
+
+        let changed = store
+            .set_profile_schedule("computers-electronics-new", Some(2))
+            .unwrap();
+        let due = store
+            .due_tracked_profiles(Utc.with_ymd_and_hms(2026, 8, 3, 3, 0, 1).unwrap())
+            .unwrap();
+
+        assert!(changed);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].slug, "computers-electronics-new");
+        assert_eq!(due[0].schedule_every_hours, Some(2));
+    }
+
+    #[test]
+    fn profile_sync_marks_last_run_at() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 3, 9, 10, 11).unwrap();
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        store
+            .sync_search_items_for_profile(profile_id, "", 1, 40, observed_at, &[sample_item()])
+            .unwrap();
+
+        let refreshed = store
+            .get_tracked_profile_by_slug("computers-electronics-new")
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(refreshed.last_run_at, Some(observed_at));
     }
 
     #[test]

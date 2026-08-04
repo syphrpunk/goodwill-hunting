@@ -7,7 +7,7 @@
 - low-rate public listing search against the ShopGoodwill buyer API
 - live item-detail retrieval plus persisted detail snapshots
 - normalized SQLite storage for items, immutable observations, and bid-history snapshots
-- scriptable CLI for `search`, `sync`, `detail`, `detail-sync`, `list`, `bid-history`, `bid-history-diff`, tracked category profile syncs, and tracked profile review/diff commands
+- scriptable CLI for `search`, `sync`, `detail`, `detail-sync`, `list`, `bid-history`, `bid-history-diff`, tracked category profile syncs, tracked profile review/diff commands, manual watchlists, and latest-detail computer spec extraction
 - explicit future boundary for TUI, MCP, web, and authenticated favorites
 
 ## Current commands
@@ -24,6 +24,8 @@ cargo run -p sgw-cli --bin sgw -- bid-history-diff --item-id 271161878 --db ./sg
 cargo run -p sgw-cli --bin sgw -- track-add-category --slug computers-electronics-new --label 'Computers & Electronics / Newly Listed' --category-id 7 --cat-ids '0,-1,7' --sort-column 1 --desc --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-list --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-sync --slug computers-electronics-new --pages 1 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- track-set-schedule --slug computers-electronics-new --every-hours 4 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- track-sync-due --pages 1 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-runs --slug computers-electronics-new --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-items --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-diff --slug computers-electronics-new --keyword dell --limit 20 --db ./sgw.db

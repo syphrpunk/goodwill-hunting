@@ -111,6 +111,22 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Set a recurring schedule in hours for one tracked profile.
+    TrackSetSchedule {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        every_hours: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Run all due tracked profiles once.
+    TrackSyncDue {
+        #[arg(long, default_value_t = 1)]
+        pages: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// List recent sync runs for one tracked profile.
     TrackRuns {
         #[arg(long)]
@@ -290,6 +306,8 @@ fn main() -> anyhow::Result<()> {
                 search_closed_auctions: false,
                 closed_days_back: 0,
                 enabled: true,
+                schedule_every_hours: None,
+                last_run_at: None,
                 created_at: now,
                 updated_at: now,
             };
@@ -329,6 +347,48 @@ fn main() -> anyhow::Result<()> {
             println!(
                 "synced profile {} across {} page(s): {} new items, {} observations into {}",
                 profile.slug, pages, total_new_items, total_observations, db
+            );
+        }
+        Command::TrackSetSchedule {
+            slug,
+            every_hours,
+            db,
+        } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let changed = store.set_profile_schedule(&slug, Some(every_hours))?;
+            println!(
+                "schedule_set={} slug={} every_hours={} db={}",
+                changed, slug, every_hours, db
+            );
+        }
+        Command::TrackSyncDue { pages, db } => {
+            let api = ApiClient::new()?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let due = store.due_tracked_profiles(Utc::now())?;
+            let mut synced_profiles = 0usize;
+            let mut total_new_items = 0usize;
+            let mut total_observations = 0usize;
+            for profile in due {
+                synced_profiles += 1;
+                let observed_at = Utc::now();
+                for page in 1..=pages {
+                    let request = profile.to_query(page);
+                    let items = api.search(&request).context("search request failed")?;
+                    let summary = store.sync_search_items_for_profile(
+                        profile.id,
+                        &profile.search_text,
+                        page,
+                        profile.page_size,
+                        observed_at,
+                        &items,
+                    )?;
+                    total_new_items += summary.inserted_items;
+                    total_observations += summary.recorded_observations;
+                }
+            }
+            println!(
+                "synced {} due profile(s): {} new items, {} observations into {}",
+                synced_profiles, total_new_items, total_observations, db
             );
         }
         Command::TrackRuns { slug, limit, db } => {
