@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use reqwest::blocking::Client;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -424,6 +424,26 @@ pub struct ProfileItemRow {
     pub num_bids: Option<i64>,
     pub end_time: Option<String>,
     pub first_seen_in_profile: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileReviewRow {
+    pub run_id: i64,
+    pub item_id: i64,
+    pub title: String,
+    pub current_price: Option<f64>,
+    pub num_bids: Option<i64>,
+    pub end_time: Option<String>,
+    pub first_seen_in_profile: bool,
+    pub watched: bool,
+    pub watch_notes: Option<String>,
+    pub latest_detail_fetched_at: Option<DateTime<Utc>>,
+    pub cpu_model: Option<String>,
+    pub ram_gb: Option<u32>,
+    pub storage_gb: Option<u32>,
+    pub storage_kind: Option<String>,
+    pub os: Option<String>,
+    pub form_factor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1446,6 +1466,100 @@ impl Store {
         self.profile_items_for_run_with_first_seen(latest_run.0, latest_run.1, keyword, limit)
     }
 
+    pub fn latest_profile_review(
+        &self,
+        slug: &str,
+        keyword: Option<&str>,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ProfileReviewRow>> {
+        let rows = self.latest_profile_items(slug, keyword, limit)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let watch_notes: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT notes FROM watchlist_entries WHERE item_id = ?1",
+                    params![row.item_id],
+                    |db_row| db_row.get(0),
+                )
+                .optional()?;
+
+            let latest_detail: Option<(String, ItemDetail)> = self
+                .conn
+                .query_row(
+                    r#"
+                    SELECT fetched_at, title, description, current_price, minimum_bid, buy_now_price,
+                           number_of_bids, default_shipping_price, seller_company_name,
+                           end_time, image_url_string, raw_json
+                    FROM item_detail_snapshots
+                    WHERE item_id = ?1
+                    ORDER BY fetched_at DESC, id DESC
+                    LIMIT 1
+                    "#,
+                    params![row.item_id],
+                    |db_row| {
+                        let raw: String = db_row.get(11)?;
+                        let raw: Value = serde_json::from_str(&raw).map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                11,
+                                rusqlite::types::Type::Text,
+                                Box::new(err),
+                            )
+                        })?;
+                        Ok((
+                            db_row.get(0)?,
+                            ItemDetail {
+                                item_id: row.item_id,
+                                title: db_row.get(1)?,
+                                description: db_row.get(2)?,
+                                current_price: db_row.get(3)?,
+                                minimum_bid: db_row.get(4)?,
+                                buy_now_price: db_row.get(5)?,
+                                number_of_bids: db_row.get(6)?,
+                                default_shipping_price: db_row.get(7)?,
+                                seller_company_name: db_row.get(8)?,
+                                end_time: db_row.get(9)?,
+                                image_url_string: db_row.get(10)?,
+                                bid_summary: Vec::new(),
+                                auction_closed: None,
+                                raw,
+                            },
+                        ))
+                    },
+                )
+                .optional()?;
+
+            let latest_detail_fetched_at = latest_detail
+                .as_ref()
+                .map(|(fetched_at, _)| DateTime::parse_from_rfc3339(fetched_at))
+                .transpose()?
+                .map(|dt| dt.with_timezone(&Utc));
+            let specs = latest_detail
+                .as_ref()
+                .map(|(_, detail)| ComputerSpecs::from_item_detail(detail));
+
+            out.push(ProfileReviewRow {
+                run_id: row.run_id,
+                item_id: row.item_id,
+                title: row.title,
+                current_price: row.current_price,
+                num_bids: row.num_bids,
+                end_time: row.end_time,
+                first_seen_in_profile: row.first_seen_in_profile,
+                watched: watch_notes.is_some(),
+                watch_notes,
+                latest_detail_fetched_at,
+                cpu_model: specs.as_ref().and_then(|specs| specs.cpu_model.clone()),
+                ram_gb: specs.as_ref().and_then(|specs| specs.ram_gb),
+                storage_gb: specs.as_ref().and_then(|specs| specs.storage_gb),
+                storage_kind: specs.as_ref().and_then(|specs| specs.storage_kind.clone()),
+                os: specs.as_ref().and_then(|specs| specs.os.clone()),
+                form_factor: specs.as_ref().and_then(|specs| specs.form_factor.clone()),
+            });
+        }
+        Ok(out)
+    }
+
     pub fn latest_profile_diff(
         &self,
         slug: &str,
@@ -2380,6 +2494,51 @@ mod tests {
         let item_ids = store.watchlist_item_ids().unwrap();
 
         assert_eq!(item_ids, vec![271978024, 271987397]);
+    }
+
+    #[test]
+    fn latest_profile_review_enriches_items_with_watch_and_specs() {
+        let mut store = Store::open(":memory:").unwrap();
+        let profile_id = store.create_tracked_profile(&sample_profile()).unwrap();
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 4, 7, 0, 0).unwrap();
+        let fetched_at = Utc.with_ymd_and_hms(2026, 8, 4, 7, 5, 0).unwrap();
+
+        store
+            .sync_search_items_for_profile(
+                profile_id,
+                "",
+                1,
+                40,
+                observed_at,
+                &[sample_item(), sample_optiplex_item()],
+            )
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271987397, Some("daily driver candidate"), fetched_at)
+            .unwrap();
+        store
+            .sync_item_detail(fetched_at, &sample_specs_detail())
+            .unwrap();
+
+        let rows = store
+            .latest_profile_review("computers-electronics-new", None, 10)
+            .unwrap();
+
+        assert_eq!(rows.len(), 2);
+        let thinkpad = rows.iter().find(|row| row.item_id == 271987397).unwrap();
+        assert!(thinkpad.watched);
+        assert_eq!(thinkpad.watch_notes.as_deref(), Some("daily driver candidate"));
+        assert_eq!(thinkpad.cpu_model.as_deref(), Some("Intel Core i5-10500T"));
+        assert_eq!(thinkpad.ram_gb, Some(16));
+        assert_eq!(thinkpad.storage_gb, Some(512));
+        assert_eq!(thinkpad.storage_kind.as_deref(), Some("SSD"));
+        assert_eq!(thinkpad.os.as_deref(), Some("Windows 11 Pro"));
+        assert_eq!(thinkpad.form_factor.as_deref(), Some("Micro Desktop"));
+
+        let optiplex = rows.iter().find(|row| row.item_id == 271978024).unwrap();
+        assert!(!optiplex.watched);
+        assert_eq!(optiplex.watch_notes, None);
+        assert_eq!(optiplex.cpu_model, None);
     }
 
     #[test]

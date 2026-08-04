@@ -147,6 +147,17 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Show the latest tracked-profile items enriched for terminal/TUI review.
+    TrackReview {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        keyword: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// Compare the latest two runs for one tracked profile.
     TrackDiff {
         #[arg(long)]
@@ -414,6 +425,16 @@ fn main() -> anyhow::Result<()> {
         } => {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let rows = store.latest_profile_items(&slug, keyword.as_deref(), limit)?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::TrackReview {
+            slug,
+            keyword,
+            limit,
+            db,
+        } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.latest_profile_review(&slug, keyword.as_deref(), limit)?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Command::TrackDiff {

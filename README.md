@@ -16,6 +16,8 @@
 cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-cli
 # or from a local checkout
 cargo install --path crates/sgw-cli
+# or from a local checkout with the repo helper
+just install
 ```
 
 Once installed, run `sgw --help`.
@@ -38,6 +40,7 @@ cargo run -p sgw-cli --bin sgw -- track-set-schedule --slug computers-electronic
 cargo run -p sgw-cli --bin sgw -- track-sync-due --pages 1 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-runs --slug computers-electronics-new --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-items --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- track-review --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-diff --slug computers-electronics-new --keyword dell --limit 20 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 ```
@@ -54,6 +57,7 @@ cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 - `bid-history` returns normalized rows from the latest stored detail snapshot
 - `bid-history-diff` compares the latest two stored detail snapshots for one item
 - `sync` reports **new items inserted** plus **observations recorded**
+- `track-review` enriches latest tracked-profile rows with watch status and latest extracted specs for terminal/TUI review
 
 ## Live note from initial smoke test
 

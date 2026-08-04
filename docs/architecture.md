@@ -22,7 +22,7 @@ A private, lawful personal ShopGoodwill workbench with:
 - network: bounded POSTs to `Search/ItemListing` and GETs to `GetItemDetailModelByItemId`, both with a 30-second timeout
 - normalize: canonical item model, detail model, plus fetch timestamp
 - persist: SQLite `items`, `observations`, `search_runs`, immutable `item_detail_snapshots`, and normalized `bid_history_entries`
-- output: CLI table/JSON listing plus local DB file, including bid-history views, latest-two-snapshot diffs, tracked category profile syncs, recent profile runs, keyword-narrowed latest-profile item review, latest-vs-previous tracked-profile diffs for new/disappeared/price/bid changes, manual watchlist curation, and latest-detail computer spec extraction
+- output: CLI table/JSON listing plus local DB file, including bid-history views, latest-two-snapshot diffs, tracked category profile syncs, recent profile runs, keyword-narrowed latest-profile item review, enriched latest-profile review rows for terminal/TUI candidate tables, latest-vs-previous tracked-profile diffs for new/disappeared/price/bid changes, manual watchlist curation, and latest-detail computer spec extraction
 - exploratory comp support: optional closed-auction search mode via the same endpoint
 
 ## Data model
