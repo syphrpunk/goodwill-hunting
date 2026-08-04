@@ -42,6 +42,11 @@ cargo run -p sgw-cli --bin sgw -- track-runs --slug computers-electronics-new --
 cargo run -p sgw-cli --bin sgw -- track-items --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-review --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- track-diff --slug computers-electronics-new --keyword dell --limit 20 --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- watch-add --item-id 271987397 --notes 'possible daily driver' --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- watch-summary --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- watch-review --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- watch-detail-sync --db ./sgw.db
+cargo run -p sgw-cli --bin sgw -- watch-remove --item-id 271987397 --db ./sgw.db
 cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 ```
 
@@ -58,6 +63,7 @@ cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
 - `bid-history-diff` compares the latest two stored detail snapshots for one item
 - `sync` reports **new items inserted** plus **observations recorded**
 - `track-review` enriches latest tracked-profile rows with watch status and latest extracted specs for terminal/TUI review
+- `watch-review` enriches watchlist rows with deltas, latest detail timestamp, and latest extracted specs for terminal/TUI review
 
 ## Live note from initial smoke test
 

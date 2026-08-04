@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use reqwest::blocking::Client;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -493,6 +493,28 @@ pub struct WatchlistSummaryRow {
     pub first_num_bids: Option<i64>,
     pub latest_num_bids: Option<i64>,
     pub bid_delta: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistReviewRow {
+    pub item_id: i64,
+    pub title: String,
+    pub watch_notes: Option<String>,
+    pub first_observed_at: Option<DateTime<Utc>>,
+    pub latest_observed_at: Option<DateTime<Utc>>,
+    pub first_price: Option<f64>,
+    pub latest_price: Option<f64>,
+    pub price_delta: Option<f64>,
+    pub first_num_bids: Option<i64>,
+    pub latest_num_bids: Option<i64>,
+    pub bid_delta: Option<i64>,
+    pub latest_detail_fetched_at: Option<DateTime<Utc>>,
+    pub cpu_model: Option<String>,
+    pub ram_gb: Option<u32>,
+    pub storage_gb: Option<u32>,
+    pub storage_kind: Option<String>,
+    pub os: Option<String>,
+    pub form_factor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1395,6 +1417,88 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn watchlist_review(&self) -> anyhow::Result<Vec<WatchlistReviewRow>> {
+        let summaries = self.watchlist_summaries()?;
+        let mut out = Vec::new();
+        for summary in summaries {
+            let latest_detail: Option<(String, ItemDetail)> = self
+                .conn
+                .query_row(
+                    r#"
+                    SELECT fetched_at, title, description, current_price, minimum_bid, buy_now_price,
+                           number_of_bids, default_shipping_price, seller_company_name,
+                           end_time, image_url_string, raw_json
+                    FROM item_detail_snapshots
+                    WHERE item_id = ?1
+                    ORDER BY fetched_at DESC, id DESC
+                    LIMIT 1
+                    "#,
+                    params![summary.item_id],
+                    |db_row| {
+                        let raw: String = db_row.get(11)?;
+                        let raw: Value = serde_json::from_str(&raw).map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                11,
+                                rusqlite::types::Type::Text,
+                                Box::new(err),
+                            )
+                        })?;
+                        Ok((
+                            db_row.get(0)?,
+                            ItemDetail {
+                                item_id: summary.item_id,
+                                title: db_row.get(1)?,
+                                description: db_row.get(2)?,
+                                current_price: db_row.get(3)?,
+                                minimum_bid: db_row.get(4)?,
+                                buy_now_price: db_row.get(5)?,
+                                number_of_bids: db_row.get(6)?,
+                                default_shipping_price: db_row.get(7)?,
+                                seller_company_name: db_row.get(8)?,
+                                end_time: db_row.get(9)?,
+                                image_url_string: db_row.get(10)?,
+                                bid_summary: Vec::new(),
+                                auction_closed: None,
+                                raw,
+                            },
+                        ))
+                    },
+                )
+                .optional()?;
+
+            let latest_detail_fetched_at = latest_detail
+                .as_ref()
+                .map(|(fetched_at, _)| DateTime::parse_from_rfc3339(fetched_at))
+                .transpose()?
+                .map(|dt| dt.with_timezone(&Utc));
+            let specs = latest_detail
+                .as_ref()
+                .map(|(_, detail)| ComputerSpecs::from_item_detail(detail));
+
+            out.push(WatchlistReviewRow {
+                item_id: summary.item_id,
+                title: summary.title,
+                watch_notes: summary.notes,
+                first_observed_at: summary.first_observed_at,
+                latest_observed_at: summary.latest_observed_at,
+                first_price: summary.first_price,
+                latest_price: summary.latest_price,
+                price_delta: summary.price_delta,
+                first_num_bids: summary.first_num_bids,
+                latest_num_bids: summary.latest_num_bids,
+                bid_delta: summary.bid_delta,
+                latest_detail_fetched_at,
+                cpu_model: specs.as_ref().and_then(|specs| specs.cpu_model.clone()),
+                ram_gb: specs.as_ref().and_then(|specs| specs.ram_gb),
+                storage_gb: specs.as_ref().and_then(|specs| specs.storage_gb),
+                storage_kind: specs.as_ref().and_then(|specs| specs.storage_kind.clone()),
+                os: specs.as_ref().and_then(|specs| specs.os.clone()),
+                form_factor: specs.as_ref().and_then(|specs| specs.form_factor.clone()),
+            });
         }
         Ok(out)
     }
@@ -2527,7 +2631,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let thinkpad = rows.iter().find(|row| row.item_id == 271987397).unwrap();
         assert!(thinkpad.watched);
-        assert_eq!(thinkpad.watch_notes.as_deref(), Some("daily driver candidate"));
+        assert_eq!(
+            thinkpad.watch_notes.as_deref(),
+            Some("daily driver candidate")
+        );
         assert_eq!(thinkpad.cpu_model.as_deref(), Some("Intel Core i5-10500T"));
         assert_eq!(thinkpad.ram_gb, Some(16));
         assert_eq!(thinkpad.storage_gb, Some(512));
@@ -2539,6 +2646,48 @@ mod tests {
         assert!(!optiplex.watched);
         assert_eq!(optiplex.watch_notes, None);
         assert_eq!(optiplex.cpu_model, None);
+    }
+
+    #[test]
+    fn watchlist_review_combines_summary_and_latest_specs() {
+        let mut store = Store::open(":memory:").unwrap();
+        let observed_at = Utc.with_ymd_and_hms(2026, 8, 4, 8, 0, 0).unwrap();
+        let later_observed_at = Utc.with_ymd_and_hms(2026, 8, 4, 9, 0, 0).unwrap();
+        let fetched_at = Utc.with_ymd_and_hms(2026, 8, 4, 9, 5, 0).unwrap();
+
+        store
+            .sync_search_items("thinkpad", 1, 40, observed_at, &[sample_item()])
+            .unwrap();
+        store
+            .sync_search_items(
+                "thinkpad",
+                1,
+                40,
+                later_observed_at,
+                &[sample_item_with_changes()],
+            )
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271987397, Some("watch review seed"), fetched_at)
+            .unwrap();
+        store
+            .sync_item_detail(fetched_at, &sample_specs_detail())
+            .unwrap();
+
+        let rows = store.watchlist_review().unwrap();
+
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.item_id, 271987397);
+        assert_eq!(row.watch_notes.as_deref(), Some("watch review seed"));
+        assert_eq!(row.price_delta, Some(25.0));
+        assert_eq!(row.bid_delta, Some(3));
+        assert_eq!(row.cpu_model.as_deref(), Some("Intel Core i5-10500T"));
+        assert_eq!(row.ram_gb, Some(16));
+        assert_eq!(row.storage_gb, Some(512));
+        assert_eq!(row.storage_kind.as_deref(), Some("SSD"));
+        assert_eq!(row.os.as_deref(), Some("Windows 11 Pro"));
+        assert_eq!(row.form_factor.as_deref(), Some("Micro Desktop"));
     }
 
     #[test]

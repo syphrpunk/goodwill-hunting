@@ -188,6 +188,11 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Show watchlist rows enriched for terminal/TUI review.
+    WatchReview {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// Refresh detail snapshots for all watchlist items.
     WatchDetailSync {
         #[arg(long, default_value_t = default_db_path())]
@@ -460,6 +465,11 @@ fn main() -> anyhow::Result<()> {
         Command::WatchSummary { db } => {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let rows = store.watchlist_summaries()?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::WatchReview { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.watchlist_review()?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Command::WatchDetailSync { db } => {
