@@ -461,6 +461,21 @@ pub struct WatchlistEntryRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistSummaryRow {
+    pub item_id: i64,
+    pub title: String,
+    pub notes: Option<String>,
+    pub first_observed_at: Option<DateTime<Utc>>,
+    pub latest_observed_at: Option<DateTime<Utc>>,
+    pub first_price: Option<f64>,
+    pub latest_price: Option<f64>,
+    pub price_delta: Option<f64>,
+    pub first_num_bids: Option<i64>,
+    pub latest_num_bids: Option<i64>,
+    pub bid_delta: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComputerSpecs {
     pub cpu_model: Option<String>,
     pub ram_gb: Option<u32>,
@@ -1280,6 +1295,72 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn watchlist_summaries(&self) -> anyhow::Result<Vec<WatchlistSummaryRow>> {
+        let entries = self.list_watchlist_entries()?;
+        let mut summaries = Vec::new();
+        for entry in entries {
+            let mut stmt = self.conn.prepare(
+                r#"
+                SELECT observed_at, current_price, num_bids
+                FROM observations
+                WHERE item_id = ?1
+                ORDER BY observed_at ASC, id ASC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![entry.item_id], |row| {
+                let observed_at: String = row.get(0)?;
+                let observed_at = DateTime::parse_from_rfc3339(&observed_at)
+                    .map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(err),
+                        )
+                    })?
+                    .with_timezone(&Utc);
+                Ok((
+                    observed_at,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            let mut points = Vec::new();
+            for row in rows {
+                points.push(row?);
+            }
+            let first = points.first().cloned();
+            let latest = points.last().cloned();
+            let price_delta = match (
+                first.as_ref().and_then(|p| p.1),
+                latest.as_ref().and_then(|p| p.1),
+            ) {
+                (Some(a), Some(b)) => Some(b - a),
+                _ => None,
+            };
+            let bid_delta = match (
+                first.as_ref().and_then(|p| p.2),
+                latest.as_ref().and_then(|p| p.2),
+            ) {
+                (Some(a), Some(b)) => Some(b - a),
+                _ => None,
+            };
+            summaries.push(WatchlistSummaryRow {
+                item_id: entry.item_id,
+                title: entry.title,
+                notes: entry.notes,
+                first_observed_at: first.as_ref().map(|p| p.0),
+                latest_observed_at: latest.as_ref().map(|p| p.0),
+                first_price: first.as_ref().and_then(|p| p.1),
+                latest_price: latest.as_ref().and_then(|p| p.1),
+                price_delta,
+                first_num_bids: first.as_ref().and_then(|p| p.2),
+                latest_num_bids: latest.as_ref().and_then(|p| p.2),
+                bid_delta,
+            });
+        }
+        Ok(summaries)
     }
 
     pub fn latest_computer_specs(&self, item_id: i64) -> anyhow::Result<Option<ComputerSpecs>> {
@@ -2230,6 +2311,33 @@ mod tests {
 
         assert!(removed);
         assert!(store.list_watchlist_entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn watchlist_time_series_summaries_report_price_and_bid_deltas() {
+        let mut store = Store::open(":memory:").unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 8, 4, 1, 2, 3).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 8, 4, 5, 2, 3).unwrap();
+        store
+            .sync_search_items("thinkpad", 1, 40, t1, &[sample_item()])
+            .unwrap();
+        store
+            .sync_search_items("thinkpad", 1, 40, t2, &[sample_item_with_changes()])
+            .unwrap();
+        store
+            .upsert_watchlist_entry(271987397, Some("watch closely"), t2)
+            .unwrap();
+
+        let rows = store.watchlist_summaries().unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item_id, 271987397);
+        assert_eq!(rows[0].first_price, Some(100.0));
+        assert_eq!(rows[0].latest_price, Some(125.0));
+        assert_eq!(rows[0].price_delta, Some(25.0));
+        assert_eq!(rows[0].first_num_bids, Some(12));
+        assert_eq!(rows[0].latest_num_bids, Some(15));
+        assert_eq!(rows[0].bid_delta, Some(3));
     }
 
     #[test]

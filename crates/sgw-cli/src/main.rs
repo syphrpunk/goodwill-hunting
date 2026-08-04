@@ -172,6 +172,11 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Show watchlist time-series summaries from stored observations.
+    WatchSummary {
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// Remove one item from the watchlist.
     WatchRemove {
         #[arg(long)]
@@ -424,6 +429,11 @@ fn main() -> anyhow::Result<()> {
         Command::WatchList { db } => {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let rows = store.list_watchlist_entries()?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::WatchSummary { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let rows = store.watchlist_summaries()?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Command::WatchRemove { item_id, db } => {
