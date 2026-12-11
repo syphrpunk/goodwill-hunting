@@ -1,86 +1,200 @@
 # goodwill-hunting
 
-`sgw` is a tomorrow-ready ShopGoodwill extraction-and-storage MVP.
+`sgw` collects public ShopGoodwill listings into a local SQLite store and gives you three ways
+to read it: a scriptable CLI, a local HTML dashboard, and a terminal dashboard.
 
-## MVP scope
+## What it does
 
-- low-rate public listing search against the ShopGoodwill buyer API
-- live item-detail retrieval plus persisted detail snapshots
-- normalized SQLite storage for items, immutable observations, and bid-history snapshots
-- scriptable CLI for `search`, `sync`, `detail`, `detail-sync`, `list`, `bid-history`, `bid-history-diff`, tracked category profile syncs, tracked profile review/diff commands, manual watchlists, and latest-detail computer spec extraction
-- explicit future boundary for TUI, MCP, web, and authenticated favorites
+- low-rate public listing search against the ShopGoodwill buyer API, including closed-auction
+  lookback for sold comps
+- live item-detail retrieval with immutable detail snapshots and normalized bid-history rows
+- tracked search profiles: keyword or whole-category feeds, per-profile sort order, category
+  scope, relevance mode, and a recurring schedule
+- normalized SQLite storage for items, observations, search runs, detail snapshots, bid history,
+  gallery images, watchlist, and ignore list
+- attribute mining from titles and descriptions (GPU memory, RAM, storage, CPU, OS, camera
+  megapixels/zoom, ports, condition, brand, model, labeled description fields)
+- two local views over one shared read model: an HTML dashboard (`serve`/`report`) and a terminal
+  dashboard (`sgw-tui`), plus an `item-review` drilldown for a single listing
 
 ## Install
 
 ```bash
 cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-cli
+cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-tui
 # or from a local checkout
 cargo install --path crates/sgw-cli
-# or from a local checkout with the repo helper
+cargo install --path crates/sgw-tui
+# or use the repo helpers
 just install
 ```
 
-Once installed, run `sgw --help`.
+## Commands
 
-## Current commands
+### Collection
 
 ```bash
-cargo run -p sgw-cli --bin sgw -- search --query thinkpad
-cargo run -p sgw-cli --bin sgw -- search --query thinkpad --closed-days-back 7
-cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- sync --query thinkpad --closed-days-back 7 --db ./sgw-comps.db
-cargo run -p sgw-cli --bin sgw -- detail --item-id 271161878
-cargo run -p sgw-cli --bin sgw -- detail-sync --item-id 271161878 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- bid-history --item-id 271161878 --limit 5 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- bid-history-diff --item-id 271161878 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-add-category --slug computers-electronics-new --label 'Computers & Electronics / Newly Listed' --category-id 7 --cat-ids '0,-1,7' --sort-column 1 --desc --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-list --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-sync --slug computers-electronics-new --pages 1 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-set-schedule --slug computers-electronics-new --every-hours 4 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-sync-due --pages 1 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-runs --slug computers-electronics-new --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-items --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-review --slug computers-electronics-new --keyword dell --limit 5 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- track-diff --slug computers-electronics-new --keyword dell --limit 20 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- watch-add --item-id 271987397 --notes 'possible daily driver' --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- watch-summary --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- watch-review --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- watch-detail-sync --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- watch-remove --item-id 271987397 --db ./sgw.db
-cargo run -p sgw-cli --bin sgw -- list --db ./sgw.db
+sgw search --query thinkpad                       # one page of live results, printed as JSON
+sgw search --query thinkpad --closed-days-back 7  # closed auctions for comps
+sgw sync --query thinkpad --db ./sgw.db           # persist one ad-hoc search page
+sgw detail --item-id 271161878                    # one live detail payload
+sgw detail-sync --item-id 271161878 --db ./sgw.db # persist a detail snapshot
+sgw detail-specs --item-id 271161878 --db ./sgw.db
 ```
 
-### Current search defaults
+### Tracked profiles
 
-- includes pickup and shippable listings by default
-- uses a bounded 30-second HTTP timeout
-- supports closed-auction lookback via `--closed-days-back <N>` for comps-style harvesting
-- supports direct item-detail retrieval via `--item-id <ID>`
-- stores syncs atomically: `search_runs`, `items`, and `observations` commit together or roll back together
-- `detail-sync` appends immutable snapshots to `item_detail_snapshots`
-- `detail-sync` also persists normalized bid rows into `bid_history_entries`
-- `bid-history` returns normalized rows from the latest stored detail snapshot
-- `bid-history-diff` compares the latest two stored detail snapshots for one item
-- `sync` reports **new items inserted** plus **observations recorded**
-- `track-review` enriches latest tracked-profile rows with watch status and latest extracted specs for terminal/TUI review
-- `watch-review` enriches watchlist rows with deltas, latest detail timestamp, and latest extracted specs for terminal/TUI review
+```bash
+sgw track-add-category --slug gpu --label 'GPU' --query GPU \
+  --category-id 0 --cat-ids '' --sort-column 1 --db ./sgw.db
+sgw track-list --db ./sgw.db
+sgw track-sync --slug gpu --pages 3 --db ./sgw.db
+sgw track-sync-due --pages 3 --db ./sgw.db
+sgw track-runs --slug gpu --db ./sgw.db
+sgw track-items --slug gpu --keyword 3090 --limit 10 --db ./sgw.db
+sgw track-review --slug gpu --keyword 3090 --limit 10 --db ./sgw.db
+sgw track-diff --slug gpu --db ./sgw.db
+sgw track-set-sort --slug gpu --sort-column 1 --db ./sgw.db
+sgw track-set-category --slug canon --category-id 170 --cat-ids 170 --db ./sgw.db
+sgw track-set-relevance --slug ring-camera --mode any --db ./sgw.db
+sgw track-set-schedule --slug gpu --every-hours 6 --db ./sgw.db
+sgw track-detail-sync --slug gpu --limit 40 --delay-ms 1500 --db ./sgw.db
+```
 
-## Live note from initial smoke test
+### Item drilldown and history
 
-The buyer API responded successfully to live `thinkpad` searches during bootstrap, but it returned 40 rows even when the CLI requested a smaller page size. Treat `page_size` as advisory until the API contract is mapped more deeply.
+```bash
+sgw item-review --item-id 286696343 --db ./sgw.db   # state, description, specs, gallery, bids, flags
+sgw bid-history --item-id 271161878 --limit 5 --db ./sgw.db
+sgw bid-history-diff --item-id 271161878 --db ./sgw.db
+sgw list --db ./sgw.db
+```
 
-## Grounded implementation notes
+### Watchlist and ignore list
 
-This MVP is intentionally shaped around source-level observations from the reviewed ecosystem, not README marketing claims:
+```bash
+sgw watch-add --item-id 271987397 --notes 'possible daily driver' --db ./sgw.db
+sgw watch-list --db ./sgw.db
+sgw watch-summary --db ./sgw.db
+sgw watch-review --db ./sgw.db
+sgw watch-detail-sync --db ./sgw.db
+sgw watch-remove --item-id 271987397 --db ./sgw.db
+sgw ignore-add --item-id 286481187 --reason 'no HDMI' --db ./sgw.db
+sgw ignore-list --db ./sgw.db
+sgw ignore-remove --item-id 286481187 --db ./sgw.db
+```
 
-- multiple current repos independently implement `POST https://buyerapi.shopgoodwill.com/api/Search/ItemListing` with JSON request bodies and `searchResults.items` responses
-- current repos also show authenticated favorites endpoints and Playwright/browser-session persistence patterns, but the first cut stays credential-free
-- ShopGoodwill's public `robots.txt` advertises `Crawl-delay: 120`, so polling remains intentionally low-rate and user-controlled
-- no WAF/proxy bypass, CAPTCHA bypass, or auto-bid behavior is in scope for the initial MVP
+### Views
 
-## Planned next layers
+```bash
+sgw dashboard --limit 200 --db ./sgw.db                  # the shared read model as JSON
+sgw report --out ./sgw-dashboard.html --db ./sgw.db      # static self-contained HTML
+sgw serve --port 8787 --open --db ./sgw.db               # live HTML dashboard, loopback only
+sgw-tui --db ./sgw.db                                    # terminal dashboard
+```
 
-- `sgw-tui`: OpenTUI views over the same SQLite store
-- `sgw-mcp`: read-only MCP tools for local data and watches
-- `sgw-web`: private local dashboard
-- auth assistant: explicit, opt-in token/session capture and rotation
+`just` wraps the common paths: `just sgw …`, `just sync-due`, `just details`, `just serve`,
+`just report`, `just tui`, `just test`, `just fmt`, `just install`.
+
+## Storage
+
+One SQLite file (`sgw.db` by default), WAL mode with a busy timeout so the TUI's worker threads
+and the HTML server can share it.
+
+| table | holds |
+| --- | --- |
+| `tracked_search_profiles` | keyword/category feeds: search text, category scope, sort, page size, relevance mode, schedule |
+| `items` | current best-known state per item |
+| `observations` | immutable per-run price/bid snapshots |
+| `search_runs` | one row per collected page, tagged with `profile_id` and a `batch` id |
+| `item_detail_snapshots` | immutable detail fetches (description, seller, prices) |
+| `bid_history_entries` | normalized bid rows attached to a snapshot |
+| `item_images` | ordered gallery URLs per item |
+| `watchlist_entries` | manual watchlist with notes |
+| `ignored_items` | "never show me this again" list with optional reason |
+
+## Collection behaviour
+
+- **Pages.** `track-sync`/`track-sync-due` fetch 3 pages by default (120 rows); a single page
+  misses most inventory.
+- **Batches.** Every page of one sync shares a `batch` id, so a pass reads as one unit while a
+  later sync — even seconds later, e.g. after changing a category — replaces the view instead of
+  merging with the previous one.
+- **Sort order.** `sortColumn=1` ascending is ShopGoodwill's "ending soonest" and is what
+  surfaces live auctions; the same column descending returns buy-it-now stock with far-future
+  end dates. Profiles default to ascending; `track-set-sort --desc` flips it.
+- **Listing types.** `0` auction, `1` buy it now (fixed price), `2` auction with a buy-now
+  option. Fixed-price rows show `BUY NOW` instead of a countdown and can be filtered out.
+- **Category scope.** `--cat-ids` must be the bare category id (`170`); the API silently ignores
+  values like `0,-1,170` and returns every category.
+- **Relevance.** `all` (default) requires every search-text token in the title; `any` accepts one
+  token, which suits `ring camera` where titles say `Spotlight Cam`. The buyer API also returns
+  loose substring hits, so `AMD` matches `C**amd**en` handbags — hence the per-row
+  `matches_keyword` flag and the keyword-match filter in both views.
+- **Rate.** Requests are spaced deliberately (`track-detail-sync --delay-ms`, default 1.5s) and
+  collection is user-triggered. Nothing runs on a timer unless you wire one (`launchd`,
+  `systemd`, `cron`, or a loop calling `just sync-due`).
+
+## Attribute mining
+
+Descriptions only exist once a detail snapshot is stored (`track-detail-sync`, `detail-sync`,
+`watch-detail-sync`, or the TUI's `d`). `ItemSpecs` mines each item's title plus description into
+display-ready chips:
+
+- typed values: `VRAM`, `RAM` (+ `DDR4`/`GDDR6` kind), `Storage`, `CPU`, `OS`, `Form`, `Sensor`
+  (MP), `Zoom`, `Res`
+- every bare size token (`2 GB`, `512GB`, `1 TB`) as a `Size` chip
+- labeled description fields (`Memory Size`, `Type`, `Interface`, `Model`, `Dimensions`,
+  `Weight`, …), cut at the next label so runs stay readable
+- context: `Brand`, `Model`, `Ports` (`HDMI · DisplayPort · DVI`), `Condition` (`Untested`,
+  `For parts`, `As-is`, `Tested working`)
+
+On graphics cards, `2GB DDR3` is reported as VRAM rather than system memory. Rows without a
+detail snapshot mine the title only and are flagged `t` in the TUI.
+
+## HTML dashboard
+
+`just serve --open` (loopback only) or `just report` for a static file.
+
+- keyword tabs with counts, filter box (`/`), sort (ending soonest, biggest price move, price,
+  bids, newest), and toggles for keyword match, new-this-run, watched, ignored, auctions only
+- cards with image, price/minimum/buy-now, bids, shipping, seller, category, end time and live
+  countdown, `NEW` badge, price delta vs the previous run, and mined spec chips
+- galleries: `‹ ›` arrows and an `n/m` counter on the card; clicking an image opens a full-size
+  modal with arrows, `←`/`→`, `esc`, and an `open listing ↗` link
+- `★` watches and `⊘` ignores through the same tables the CLI uses, with optimistic state and
+  toasts; `Watchlist` and `Ignored` tabs manage both lists
+- deep links: `/#gpu` selects a keyword tab, `/?image=<item_id>&i=<index>` opens a gallery
+- auto-refresh is one self-scheduling 60s loop, paused while the modal is open or the tab is
+  hidden, and skipped when the payload is unchanged
+
+## Terminal dashboard
+
+`just tui` (or `sgw-tui --db ./sgw.db`).
+
+Keys: `tab`/`h`/`l` switch keyword tabs, `j`/`k` move, `g`/`G` jump, `w` watch/unwatch, `i`
+ignore/restore, `o` show ignored inline, `s` sync current keyword, `d` refresh detail for the
+selected item, `D` run due profiles, `b` toggle the bid-history pane, `p` profile list
+(`j`/`k` + `enter` to open), `r` reload, `f` keyword-match filter, `q` quit.
+
+The item table shows countdowns (seconds under 24h), a spec summary, and `NEW`/`★`/`⊘`/`BIN`/
+off-keyword/title-only flags. The selection pane shows listing type, gallery size, the keywords
+that surfaced the item, specs, first-seen time, and the canonical URL. Network actions run on a
+worker thread with their own store connection; the UI thread reloads afterwards.
+`--snapshot` renders one headless frame.
+
+## Boundaries
+
+- loopback only for the HTML server; no auth layer, no remote exposure
+- no bidding, sniping, or automated purchase
+- no WAF/proxy evasion, CAPTCHA bypass, or private bidder identity
+- no credential storage: the buyer API endpoints used here need no login
+
+## Development
+
+```bash
+just test    # cargo test (46 unit tests over the store, mining, and dashboard models)
+just fmt     # cargo fmt --all
+```
+
+`docs/architecture.md` covers the schema, read models, and collection semantics in detail.

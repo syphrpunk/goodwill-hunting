@@ -2,6 +2,7 @@
 members = [
   "crates/sgw-core",
   "crates/sgw-cli",
+  "crates/sgw-tui",
 ]
 resolver = "2"
 
@@ -11,6 +12,11 @@ license = "MIT"
 version = "0.1.0"
 authors = ["dk", "Hermes Agent"]
 repository = "https://github.com/syphrpunk/goodwill-hunting"
+
+# The miner's costs are dominated by the regex engine, so optimize dependencies
+# even in dev builds; our own crates stay at debug for fast edit/compile loops.
+[profile.dev.package."*"]
+opt-level = 2
 
 [workspace.dependencies]
 anyhow = "1.0.100"

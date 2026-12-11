@@ -1,3 +1,6 @@
+mod html;
+mod serve;
+
 use anyhow::Context;
 use chrono::Utc;
 use clap::{Parser, Subcommand};
@@ -94,6 +97,12 @@ enum Command {
         page_size: u32,
         #[arg(long, default_value_t = true)]
         use_buyer_prefs: bool,
+        #[arg(
+            long,
+            default_value = "all",
+            help = "Relevance filter: `all` needs every search token in the title, `any` needs one"
+        )]
+        relevance: String,
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
@@ -111,6 +120,43 @@ enum Command {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
+    /// Change the sort order of a tracked profile (sort column + direction).
+    ///
+    /// `--sort-column 1` with ascending order is ShopGoodwill's "ending soonest",
+    /// which is what surfaces live auctions; descending returns buy-it-now stock.
+    TrackSetSort {
+        #[arg(long)]
+        slug: String,
+        #[arg(long, default_value = "1")]
+        sort_column: String,
+        #[arg(long, default_value_t = false)]
+        desc: bool,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Restrict a profile to one category subtree (e.g. `170` cameras, `7` electronics).
+    ///
+    /// `--cat-ids` must be the bare category id; ShopGoodwill ignores values like
+    /// `0,-1,170` and then quietly returns every category.
+    TrackSetCategory {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        category_id: i64,
+        #[arg(long)]
+        cat_ids: String,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Change how strictly a profile filters results (`all` or `any` token match).
+    TrackSetRelevance {
+        #[arg(long)]
+        slug: String,
+        #[arg(long, default_value = "all")]
+        mode: String,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
     /// Set a recurring schedule in hours for one tracked profile.
     TrackSetSchedule {
         #[arg(long)]
@@ -122,7 +168,7 @@ enum Command {
     },
     /// Run all due tracked profiles once.
     TrackSyncDue {
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 3)]
         pages: u32,
         #[arg(long, default_value_t = default_db_path())]
         db: String,
@@ -155,6 +201,25 @@ enum Command {
         keyword: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Fetch and persist detail snapshots for tracked keyword items (rate limited).
+    ///
+    /// Detail snapshots are what make descriptions, and therefore mined specs,
+    /// available locally. Items whose newest snapshot is younger than
+    /// `--max-age-hours` are skipped unless `--refresh` is passed.
+    TrackDetailSync {
+        #[arg(long, help = "Profile slug; omit to cover every tracked profile")]
+        slug: Option<String>,
+        #[arg(long, default_value_t = 40)]
+        limit: u32,
+        #[arg(long, default_value_t = 1500)]
+        delay_ms: u64,
+        #[arg(long, default_value_t = 24)]
+        max_age_hours: u32,
+        #[arg(long, default_value_t = false)]
+        refresh: bool,
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
@@ -202,6 +267,62 @@ enum Command {
     WatchRemove {
         #[arg(long)]
         item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Show one item's full drilldown: state, description, specs, gallery,
+    /// bid history and diffs, watch/ignore state, and the profiles that surfaced it.
+    ItemReview {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Print the dashboard payload (profiles, keyword rows, watchlist) as JSON.
+    Dashboard {
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Write a self-contained HTML dashboard file from the local store.
+    Report {
+        #[arg(long, default_value = "./sgw-dashboard.html")]
+        out: String,
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Serve the HTML dashboard locally (loopback only, live data).
+    Serve {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        #[arg(long, default_value_t = false)]
+        open: bool,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Mark an item as ignored (the opposite of watching it).
+    IgnoreAdd {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// Stop ignoring an item.
+    IgnoreRemove {
+        #[arg(long)]
+        item_id: i64,
+        #[arg(long, default_value_t = default_db_path())]
+        db: String,
+    },
+    /// List ignored items.
+    IgnoreList {
         #[arg(long, default_value_t = default_db_path())]
         db: String,
     },
@@ -314,6 +435,7 @@ fn main() -> anyhow::Result<()> {
             desc,
             page_size,
             use_buyer_prefs,
+            relevance,
             db,
         } => {
             let now = Utc::now();
@@ -332,6 +454,7 @@ fn main() -> anyhow::Result<()> {
                 search_closed_auctions: false,
                 closed_days_back: 0,
                 enabled: true,
+                relevance_mode: relevance.to_lowercase(),
                 schedule_every_hours: None,
                 last_run_at: None,
                 created_at: now,
@@ -354,13 +477,16 @@ fn main() -> anyhow::Result<()> {
                 .get_tracked_profile_by_slug(&slug)?
                 .with_context(|| format!("no tracked profile found for slug {slug}"))?;
             let observed_at = Utc::now();
+            // One batch id per invocation: all pages belong to this collection pass.
+            let batch = format!("{}-{}", observed_at.timestamp_millis(), profile.slug);
             let mut total_new_items = 0usize;
             let mut total_observations = 0usize;
             for page in 1..=pages {
                 let request = profile.to_query(page);
                 let items = api.search(&request).context("search request failed")?;
-                let summary = store.sync_search_items_for_profile(
+                let summary = store.sync_search_items_for_profile_batch(
                     profile.id,
+                    Some(&batch),
                     &profile.search_text,
                     page,
                     profile.page_size,
@@ -373,6 +499,40 @@ fn main() -> anyhow::Result<()> {
             println!(
                 "synced profile {} across {} page(s): {} new items, {} observations into {}",
                 profile.slug, pages, total_new_items, total_observations, db
+            );
+        }
+        Command::TrackSetCategory {
+            slug,
+            category_id,
+            cat_ids,
+            db,
+        } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let changed = store.set_profile_category(&slug, category_id, &cat_ids)?;
+            println!(
+                "category_set={} slug={} category_id={} cat_ids={} db={}",
+                changed, slug, category_id, cat_ids, db
+            );
+        }
+        Command::TrackSetRelevance { slug, mode, db } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let changed = store.set_profile_relevance(&slug, &mode)?;
+            println!(
+                "relevance_set={} slug={} mode={} db={}",
+                changed, slug, mode, db
+            );
+        }
+        Command::TrackSetSort {
+            slug,
+            sort_column,
+            desc,
+            db,
+        } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let changed = store.set_profile_sort(&slug, &sort_column, desc)?;
+            println!(
+                "sort_set={} slug={} sort_column={} descending={} db={}",
+                changed, slug, sort_column, desc, db
             );
         }
         Command::TrackSetSchedule {
@@ -397,11 +557,13 @@ fn main() -> anyhow::Result<()> {
             for profile in due {
                 synced_profiles += 1;
                 let observed_at = Utc::now();
+                let batch = format!("{}-{}", observed_at.timestamp_millis(), profile.slug);
                 for page in 1..=pages {
                     let request = profile.to_query(page);
                     let items = api.search(&request).context("search request failed")?;
-                    let summary = store.sync_search_items_for_profile(
+                    let summary = store.sync_search_items_for_profile_batch(
                         profile.id,
+                        Some(&batch),
                         &profile.search_text,
                         page,
                         profile.page_size,
@@ -441,6 +603,63 @@ fn main() -> anyhow::Result<()> {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let rows = store.latest_profile_review(&slug, keyword.as_deref(), limit)?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Command::TrackDetailSync {
+            slug,
+            limit,
+            delay_ms,
+            max_age_hours,
+            refresh,
+            db,
+        } => {
+            let api = ApiClient::new()?;
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let profiles = match slug {
+                Some(slug) => vec![slug],
+                None => store
+                    .list_tracked_profiles()?
+                    .into_iter()
+                    .map(|profile| profile.slug)
+                    .collect(),
+            };
+
+            let mut seen = std::collections::BTreeSet::new();
+            let mut fetched = 0usize;
+            let mut skipped = 0usize;
+            let mut failed = 0usize;
+            let cutoff = Utc::now() - chrono::Duration::hours(i64::from(max_age_hours));
+
+            for profile in profiles {
+                for item_id in store.latest_profile_item_ids(&profile, limit)? {
+                    if !seen.insert(item_id) {
+                        continue;
+                    }
+                    let fresh = store
+                        .detail_fetched_at(item_id)?
+                        .map(|fetched_at| fetched_at > cutoff)
+                        .unwrap_or(false);
+                    if fresh && !refresh {
+                        skipped += 1;
+                        continue;
+                    }
+                    if fetched > 0 && delay_ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    }
+                    match api.item_detail(item_id) {
+                        Ok(detail) => {
+                            store.sync_item_detail(Utc::now(), &detail)?;
+                            fetched += 1;
+                        }
+                        Err(err) => {
+                            failed += 1;
+                            eprintln!("detail fetch failed for {item_id}: {err}");
+                        }
+                    }
+                }
+            }
+            println!(
+                "detail sync into {db}: {fetched} fetched, {skipped} fresh/skipped, {failed} failed"
+            );
         }
         Command::TrackDiff {
             slug,
@@ -493,6 +712,67 @@ fn main() -> anyhow::Result<()> {
             let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
             let removed = store.remove_watchlist_entry(item_id)?;
             println!("removed={} item_id={} db={}", removed, item_id, db);
+        }
+        Command::ItemReview { item_id, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let detail = store
+                .item_review_detail(item_id)?
+                .with_context(|| format!("item {item_id} is not in {db}"))?;
+            println!("{}", serde_json::to_string_pretty(&detail)?);
+        }
+        Command::Dashboard { limit, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let dashboard = store.dashboard(limit)?;
+            println!("{}", serde_json::to_string_pretty(&dashboard)?);
+        }
+        Command::Report { out, limit, db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let dashboard = store.dashboard(limit)?;
+            let rendered = html::render_dashboard_html(&dashboard, false);
+            if let Some(parent) = std::path::Path::new(&out).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            std::fs::write(&out, rendered).with_context(|| format!("writing {out}"))?;
+            println!(
+                "wrote {} dashboard with {} keyword(s), {} row(s), {} watchlisted item(s) from {}",
+                out,
+                dashboard.profiles.len(),
+                dashboard.rows.len(),
+                dashboard.watchlist.len(),
+                db
+            );
+        }
+        Command::Serve {
+            port,
+            limit,
+            open,
+            db,
+        } => {
+            if limit == 0 {
+                anyhow::bail!("--limit must be greater than zero");
+            }
+            serve::serve(&db, port, open, limit)?;
+        }
+        Command::IgnoreAdd {
+            item_id,
+            reason,
+            db,
+        } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            store.upsert_ignored_item(item_id, reason.as_deref(), Utc::now())?;
+            println!("ignoring item {item_id} in {db}");
+        }
+        Command::IgnoreRemove { item_id, db } => {
+            let mut store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            let removed = store.remove_ignored_item(item_id)?;
+            println!("removed={} item_id={} db={}", removed, item_id, db);
+        }
+        Command::IgnoreList { db } => {
+            let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
+            println!("{}", serde_json::to_string_pretty(&store.ignored_items()?)?);
         }
         Command::DetailSpecs { item_id, db } => {
             let store = Store::open(&db).with_context(|| format!("opening db at {db}"))?;
