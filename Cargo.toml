@@ -10,7 +10,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 version = "0.1.0"
-authors = ["dk", "Hermes Agent"]
+authors = ["dk", "syphrpunk"]
 repository = "https://github.com/syphrpunk/goodwill-hunting"
 
 # The miner's costs are dominated by the regex engine, so optimize dependencies
