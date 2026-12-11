@@ -190,6 +190,13 @@ worker thread with their own store connection; the UI thread reloads afterwards.
 - no WAF/proxy evasion, CAPTCHA bypass, or private bidder identity
 - no credential storage: the buyer API endpoints used here need no login
 
+## Disclaimer
+
+Not affiliated with, endorsed by, or supported by ShopGoodwill. This is a personal research
+tool: it reads public listing data at a deliberately low rate and never bids, buys, or bypasses
+access controls. Run it for your own use, at a rate the site can tolerate, and in line with
+ShopGoodwill's terms of service.
+
 ## Development
 
 ```bash
