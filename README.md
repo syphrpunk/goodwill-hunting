@@ -182,10 +182,10 @@ ignore/restore, `o` show ignored inline, `s` sync current keyword, `d` refresh d
 selected item, `D` run due profiles, `b` toggle the bid-history pane, `p` profile list
 (`j`/`k` + `enter` to open), `r` reload, `f` keyword-match filter, `q` quit.
 
-The item table shows countdowns (seconds under 24h), a spec summary, and `NEW`/`★`/`⊘`/`BIN`/
-off-keyword/title-only flags. The selection pane shows listing type, gallery size, the keywords
-that surfaced the item, specs, first-seen time, and the canonical URL. Network actions run on a
-worker thread with their own store connection; the UI thread reloads afterwards.
+The item table shows countdowns (seconds under 24h), a spec summary, and `NEW` / `★` / `⊘` /
+`BIN` / off-keyword / title-only flags. The selection pane shows listing type, gallery size, the
+keywords that surfaced the item, specs, first-seen time, and the canonical URL. Network actions
+run on a worker thread with their own store connection; the UI thread reloads afterwards.
 `--snapshot` renders one headless frame.
 
 ## Boundaries
