@@ -17,6 +17,11 @@ to read it: a scriptable CLI, a local HTML dashboard, and a terminal dashboard.
 - two local views over one shared read model: an HTML dashboard (`serve`/`report`) and a terminal
   dashboard (`sgw-tui`), plus an `item-review` drilldown for a single listing
 
+## Requirements
+
+Rust 1.85 or newer (the workspace uses edition 2024). No other services are needed — data lives
+in a local SQLite file.
+
 ## Install
 
 ```bash

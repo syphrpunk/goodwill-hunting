@@ -1,4 +1,5 @@
 [package]
+description = "sgw: ShopGoodwill listing collection, tracking, review CLI, and local HTML dashboard"
 name = "sgw-cli"
 version.workspace = true
 edition.workspace = true

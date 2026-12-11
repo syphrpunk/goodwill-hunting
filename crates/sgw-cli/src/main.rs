@@ -7,7 +7,11 @@ use clap::{Parser, Subcommand};
 use sgw_core::{ApiClient, SearchQuery, Store, TrackedSearchProfile, default_db_path};
 
 #[derive(Debug, Parser)]
-#[command(name = "sgw", about = "ShopGoodwill extraction and storage MVP")]
+#[command(
+    name = "sgw",
+    about = "Local ShopGoodwill listing collector and auction workbench",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

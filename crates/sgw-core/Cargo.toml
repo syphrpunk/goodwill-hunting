@@ -1,4 +1,5 @@
 [package]
+description = "Core data layer for sgw: ShopGoodwill API client, SQLite store, read models, and spec mining"
 name = "sgw-core"
 version.workspace = true
 edition.workspace = true
