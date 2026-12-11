@@ -25,8 +25,10 @@ in a local SQLite file.
 ## Install
 
 ```bash
+cargo install --git https://github.com/syphrpunk/goodwill-hunting --tag v0.1.0 sgw-cli
+cargo install --git https://github.com/syphrpunk/goodwill-hunting --tag v0.1.0 sgw-tui
+# or track the default branch instead of a tag
 cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-cli
-cargo install --git https://github.com/syphrpunk/goodwill-hunting sgw-tui
 # or from a local checkout
 cargo install --path crates/sgw-cli
 cargo install --path crates/sgw-tui
@@ -161,6 +163,8 @@ detail snapshot mine the title only and are flagged `t` in the TUI.
 
 `just serve --open` (loopback only) or `just report` for a static file.
 
+![sgw HTML dashboard showing tracked GPU listings with mined spec chips](docs/dashboard.jpg)
+
 - keyword tabs with counts, filter box (`/`), sort (ending soonest, biggest price move, price,
   bids, newest), and toggles for keyword match, new-this-run, watched, ignored, auctions only
 - cards with image, price/minimum/buy-now, bids, shipping, seller, category, end time and live
@@ -176,6 +180,34 @@ detail snapshot mine the title only and are flagged `t` in the TUI.
 ## Terminal dashboard
 
 `just tui` (or `sgw-tui --db ./sgw.db`).
+
+```
+ sgw goodwill hunting  1300 items · 17 watched · last sync 42m ago  loaded
+ AMD 88  Apple TV 120  Atomos 2  Blackmagic 1  Bulk Cameras 59  Bulk Computers & Electronics 120  Canon 120  GPU 26  Kasa 5  12›
+
+┌ AMD · 88 rows (keyword match) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ends         price      bids ship    title                                                             specs                          flags       │
+│▶ 1h 40m 26s   $16.99     2    $0.00   Dell Inspiron 3505 Laptop AMD Athlon Silver 3…                    RAM 4 GB DDR4 · Storage 128 …  NEW         │
+│  1h 55m 26s   $14.00     2    $0.00   HP 14-dk0002dx 14" Laptop AMD A9-9425 4GB RAM…                    RAM 4 GB · Form Laptop         NEW         │
+│  2h 6m 26s    $83.17     5    $0.00   Dell Inspiron 15 3535 15.6" Laptop AMD Ryzen …                    Form Laptop · Condition As-is  NEW         │
+│  2h 13m 26s   $300.00    13   $0.00   Lenovo IdeaPad 5 2-in-1 14AHP9 14" AMD Ryzen …                    RAM 16 GB · CPU AMD Ryzen 7 …  NEW         │
+│  2h 59m 26s   $9.99      0    $0.00   Acer Aspire Laptop (5250), AMD E-450 APU 1650…                    RAM 4 GB · Storage 750 GB HDD  NEW         │
+│  3h 3m 26s    $89.00     9    $0.00   HP 15-fc0093dx Laptop AMD Ryzen 5 7520U 16GB …                    RAM 16 GB · CPU AMD Ryzen 5 …  NEW         │
+│  3h 4m 26s    $16.99     0    $0.00   Acer Aspire 5050 Laptop AMD Turion 64 X2 Vist…                    Form Laptop · Brand AMD        NEW         │
+│  3h 7m 26s    $16.99     0    $0.00   Acer Laptop Black Brushed Finish AMD Processo…                    Form Laptop · Condition Used   NEW         │
+│  3h 9m 26s    $16.00     4    $0.00   HP Pavilion Notebook PC Laptop, AMD A9-9410 R…                    VRAM 4 GB · OS Ubuntu          NEW         │
+│  3h 9m 26s    $12.00     3    $0.00   HP Pavilion g7 Notebook PC Laptop, AMD A8-450…                    RAM 8 GB · Storage 750 GB HDD  NEW         │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ selected ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Dell Inspiron 3505 Laptop AMD Athlon Silver 3050U 128GB                                                                                             │
+│id 286410641   price $16.99   min $17.99   buy now $0.00   bids 2   ship $0.00                                                                      │
+│ends 2026-12-11T16:41:00  (1h 40m 26s)   seller 43   category Laptops                                                                               │
+│first seen 2026-12-11 21:05   observed 2026-12-11 21:05   detail 2026-12-11 21:11                                                                   │
+│specs RAM 4 GB DDR4  Storage 128 GB NVME  OS Linux  Form Laptop  Condition Untested  Brand Dell  Model Inspiron 3505  Size 128 GB  Size 4 GB  Ports │
+│HDMI · NVMe · SD Card                                                                                                                               │
+│listing auction   images 7   keywords -   url https://shopgoodwill.com/item/286410641                                                               │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
 Keys: `tab`/`h`/`l` switch keyword tabs, `j`/`k` move, `g`/`G` jump, `w` watch/unwatch, `i`
 ignore/restore, `o` show ignored inline, `s` sync current keyword, `d` refresh detail for the
